@@ -32,7 +32,7 @@ ibus-daemon ─组件XML─► doubao-input-ime 进程
 |---|---|
 | IBus 引擎而非自研 evdev 拦截 | 逐键拦截/preedit/候选窗/焦点安全由框架承担,GNOME 原生集成 |
 | libime 经 C-ABI 垫片接入 | libime 无稳定 C ABI(C++ 类);~80 行垫片暴露 create/query,ctypes 调用 |
-| 纠正 = Qwerty 档案 + FuzzyFlag::Correction | 官方测试同款用法;档案为内置常量,零数据文件 |
+| 纠正 = Qwerty 档案 + FuzzyFlag::Correction(按头文件探测,≥1.1.8 才启用) | 官方测试同款用法;能力位 `lbi_capability_flags` 暴露,旧运行库自动降级关闭 |
 | 纠正候选带距离罚分参与排序 | libime 设计使然:合法解析优先,纠正兜底 |
 | 凭证与云复用豆包网页登录 | WebKitGTK 登录窗抓 cookie/凭证;与官方服务同源 |
 | 降级链 libime→词库→stub | 任何一层缺失不崩;引擎进程崩了会被 ibus-daemon 记住 |
@@ -49,9 +49,12 @@ ibus-daemon ─组件XML─► doubao-input-ime 进程
 ## 5. 打包
 
 - apt 运行时依赖:`libimepinyin0 libimecore0 libime-data libime-data-language-model`
-  (垫片在构建期编译,`LIBIME_SRC` 指向 libime 1.1.14 源码;缺则跳过并运行期降级)
-- 垫片头文件匹配:apt 无 libime-dev,源码 checkout 1.1.14 + 手工生成
-  `*_export.h` 空宏(GCC15 拒绝枚举成员位置的 deprecated 属性,必须为空)
+  (垫片在构建期编译,`LIBIME_SRC` 指向与运行库同版本的源码 checkout;
+  缺则跳过并运行期降级)
+- 垫片头文件匹配:apt 无 libime-dev,源码 checkout + 手工生成
+  `*_export.h` 空宏(GCC15 拒绝枚举成员位置的 deprecated 属性,必须为空);
+  1.0.x 头文件还需 Boost(`BOOST_INC_PATH`),纠正 API 缺失时按
+  `lbi_capability_flags` 降级,jammy 部署细节见 `docs/deploy-jammy.md`
 - IBus 组件 XML → `/usr/share/ibus/component/`;postinst 刷新 `ibus write-cache`
 
 ## 6. 已知限制与后续
@@ -59,4 +62,6 @@ ibus-daemon ─组件XML─► doubao-input-ime 进程
 - `list-engine` 只显示 daemon 启动时扫描的组件;运行时注册的引擎可直接激活,
   注销重登后进列表
 - 云整句依赖豆包网页凭证与官方接口稳定性;失效静默降级本地
+- libime < 1.1.8 无相邻键纠正(能力位自动关闭,候选不受影响)
+- jammy(ibus 1.5.26)部署的差异与已踩坑集中在 `docs/deploy-jammy.md`
 - 后续:用户词频记忆(handle_commit 已留钩子)、双拼、火山方舟备选通道

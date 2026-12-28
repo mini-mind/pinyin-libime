@@ -13,7 +13,9 @@
 
 - **libime 整句引擎** —— fcitx5 输入引擎核心(LGPL,运行库走 apt),经
   C-ABI 垫片 + ctypes 接入;语言模型来自 `libime-data-language-model`。
-- **错位纠正** —— 内置 Qwerty 相邻键纠正档案(`nohao`→你好)。
+  兼容 libime 1.0.11+(如 Ubuntu 22.04)。
+- **错位纠正** —— 内置 Qwerty 相邻键纠正档案(`nohao`→你好);需
+  libime ≥ 1.1.8,旧运行库按能力位自动关闭。
 - **Shift 中英切换** —— 单击 Shift 切换;英文模式全键直通;面板显示当前模式。
 - **豆包云整句(可选)** —— 复用豆包网页登录凭证调官方接口,
   「云」候选插首位;未登录时本地引擎照常可用。
@@ -39,10 +41,10 @@ sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-webkit-6.0 \
                  libime-data-language-model libfcitx5utils-dev \
                  g++ python3-venv
 
-# 2. libime 1.1.14 源码头文件(与 apt 运行库同版本,ABI 匹配)
+# 2. libime 源码头文件(tag 与 apt 运行库同版本,ABI 才匹配)
 git clone --depth 1 --branch 1.1.14 https://github.com/fcitx/libime /tmp/libime
 
-# 3. venv + 编译垫片
+# 3. venv + 编译垫片(纠正 API 按头文件自动探测:1.1.8+ 启用,旧版降级)
 python3 -m venv --system-site-packages .venv
 LIBIME_SRC=/tmp/libime tools/build_libime_shim.sh
 
@@ -51,6 +53,11 @@ PYTHONPATH=src python3 -m doubao_input
 # 登录(云整句可选):
 PYTHONPATH=src python3 -m doubao_input.login_app
 ```
+
+> **Ubuntu 22.04(jammy,libime 1.0.11)**:垫片头文件还需要 Boost
+> (`BOOST_INC_PATH=…` 指向 boost 源码包解压目录);纠错自动关闭;
+> 登录窗因缺 WebKitGTK 6.0 不可用。完整差异与部署步骤见
+> [`docs/deploy-jammy.md`](docs/deploy-jammy.md)。
 
 ## ⌨️ 键位
 
