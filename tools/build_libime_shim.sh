@@ -54,10 +54,30 @@ cat > "$EXPORT_INC/libime/core/libimecore_export.h" <<'EOF'
 #define LIBIMECORE_DEPRECATED
 #endif
 EOF
+# 部分版本的头文件用裸名 #include "libimepinyin_export.h",再放一份裸名副本
+cp "$EXPORT_INC/libime/pinyin/libimepinyin_export.h" "$EXPORT_INC/"
+cp "$EXPORT_INC/libime/core/libimecore_export.h" "$EXPORT_INC/"
+
+# libime 1.0.x 的头文件还要 Boost(仅编译期,iterator 等 header-only);
+# 无 libboost-dev 时用 BOOST_INC_PATH 指向 Boost 源码包解出的 boost/ 父目录
+BOOST_INC=""
+if [ -n "$BOOST_INC_PATH" ]; then
+    BOOST_INC="-I$BOOST_INC_PATH"
+fi
+
+# 纠正 API(1.1.8+ 才有 pinyincorrectionprofile.h):有则启用纠正功能,
+# 没有则垫片按 no-op 降级(能力位 lbi_capability_flags bit0=0)。
+CORRECTION_DEF=""
+if [ -f "$LIBIME_SRC/src/libime/pinyin/pinyincorrectionprofile.h" ]; then
+    CORRECTION_DEF="-DLIBIME_SHIM_HAS_CORRECTION"
+    echo ">>> 检测到纠正 API,启用 Qwerty 纠正"
+else
+    echo ">>> 无纠正 API (libime < 1.1.8),纠正降级为 no-op"
+fi
 
 echo ">>> 编译 libime_shim.so (LIBIME_SRC=$LIBIME_SRC)"
 g++ -shared -fPIC -O2 -std=c++20 \
-    -I"$LIBIME_SRC/src" -I"$EXPORT_INC" $FCITX5_INC \
+    -I"$LIBIME_SRC/src" -I"$EXPORT_INC" $FCITX5_INC $BOOST_INC $CORRECTION_DEF \
     src/doubao_input/ime/libime_shim.cpp \
     -o src/doubao_input/ime/libime_shim.so \
     $IME_LIBS -lFcitx5Utils

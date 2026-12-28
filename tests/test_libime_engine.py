@@ -63,6 +63,11 @@ def test_short_word(engine):
 
 def test_qwerty_correction(engine):
     """相邻键错位纠正(o↔i 横向):nohao 应在前列给出 你好。"""
+    # libime < 1.1.8 无 Correction API,垫片纠正降级为 no-op,跳过本用例
+    lib = getattr(engine, "_lib", None)
+    caps_fn = getattr(lib, "lbi_capability_flags", None) if lib else None
+    if caps_fn is not None and not caps_fn() & 1:
+        pytest.skip("libime 运行库无 Correction API,纠正为 no-op")
     r = engine.convert("nohao", 5)
     assert any("你好" in c for c in r), f"纠正候选缺失: {r}"
 

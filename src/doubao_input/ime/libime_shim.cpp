@@ -1,9 +1,10 @@
 // libime C-ABI 垫片:把 libime(fcitx5 输入引擎核心,LGPL)的 C++ 类
 // 暴露成纯 C 接口,供 ctypes 调用。
 //
-// ABI 约束:头文件必须与运行库同版本(libime 1.1.14,Ubuntu resolute
-// 的 libimepinyin0/libimecore0)。头文件来自源码 checkout,仓库不含
-// libime-dev 包。
+// ABI 约束:头文件必须与运行库同版本。本机(Ubuntu jammy)运行库为
+// libime 1.0.11,头文件来自 tag 1.0.11 源码 checkout(LIBIME_SRC),仓库不含
+// libime-dev 包。1.0.11 没有 Correction 纠正 API(1.1.8+ 才有),
+// lbi_set_correction 保留符号但为 no-op,与"关闭纠错"的偏好一致。
 //
 // 接口:
 //   void* lbi_create(const char* sys_dict, const char* lm_file);
@@ -18,7 +19,9 @@
 #include <libime/pinyin/pinyinime.h>
 #include <libime/pinyin/pinyincontext.h>
 #include <libime/pinyin/pinyindictionary.h>
+#ifdef LIBIME_SHIM_HAS_CORRECTION
 #include <libime/pinyin/pinyincorrectionprofile.h>
+#endif
 #include <libime/core/userlanguagemodel.h>
 
 #include <cstdio>
@@ -38,9 +41,11 @@ void* lbi_create(const char* sys_dict_file, const char* lm_file) {
         auto* im = new PinyinIME(std::move(dict), std::move(model));
         // 默认 nbest 偏保守,拉高候选覆盖(词组+整句都进 lattice)
         im->setNBest(10);
+#ifdef LIBIME_SHIM_HAS_CORRECTION
         // 拼写纠正需要模糊标志位 Correction(官方测试 testpinyinencoder 同款用法);
         // 配合 lbi_set_correction 的 Qwerty 相邻键档案一起生效
         im->setFuzzyFlags(im->fuzzyFlags() | PinyinFuzzyFlag::Correction);
+#endif
         return im;
     } catch (...) {
         return nullptr;
@@ -90,6 +95,7 @@ int lbi_last_preedit_len(void*) {
     return 0;
 }
 
+#ifdef LIBIME_SHIM_HAS_CORRECTION
 // 拼写纠正开关:enable=1 时启用内置 Qwerty 相邻键纠正档案
 // (如 nuhao→nihao 一类错位);0 关闭。0=成功,-1=失败。
 int lbi_set_correction(void* p, int enable) {
@@ -108,6 +114,25 @@ int lbi_set_correction(void* p, int enable) {
     } catch (...) {
         return -1;
     }
+}
+#else
+// libime 1.0.x 无纠正 API(1.1.8+ 才有):恒为 no-op(返回 0 保持调用方
+// 不告警)。
+int lbi_set_correction(void* p, int enable) {
+    (void)p;
+    (void)enable;
+    return 0;
+}
+#endif
+
+// 能力位:bit0 = 支持 Qwerty 相邻键纠正(需 libime >= 1.1.8 且构建时
+// 检测到 pinyincorrectionprofile.h)。调用方可忽略;测试据此跳过纠正用例。
+int lbi_capability_flags(void) {
+#ifdef LIBIME_SHIM_HAS_CORRECTION
+    return 1;
+#else
+    return 0;
+#endif
 }
 
 }  // extern "C"
