@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pinyin-libime"
+version = "1.0.0"
+description = "智能拼音:libime 整句引擎 + 豆包云整句转换的 IBus 输入法 (Linux/Wayland)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "pinyin-libime contributors" }]
+classifiers = [
+    "Environment :: Wayland",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Utilities",
+]
+# 零 pip 依赖:gi(GTK/WebKit/IBus)来自 apt,libime 运行库来自 apt
+dependencies = []
+
+[project.urls]
+"Source" = "https://github.com/mini-mind/pinyin-libime"
+
+[project.scripts]
+doubao-input-ime = "doubao_input.ibus.main:main"
+doubao-input-login = "doubao_input.login_app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"doubao_input.login" = ["resources/*.js"]
+"doubao_input.ime" = ["data/*"]
+"doubao_input.resources" = ["*.png"]

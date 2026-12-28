@@ -1,0 +1,56 @@
+#!/usr/bin/make -f
+
+# 精简打包:纯拼音(IBus + libime)。无语音链路,故无 systemd/venv/uinput。
+# libime 垫片在构建期编译(需要 LIBIME_SRC 指向 libime 1.1.14 源码 checkout,
+# 头文件与 apt 运行库同版本);缺源码时跳过,运行期引擎自动降级到
+# 纯 Python 词库引擎,包功能不受影响。
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	if [ -n "$$LIBIME_SRC" ] && [ -d "$$LIBIME_SRC/src/libime/pinyin" ]; then \
+	    LIBIME_SRC=$$LIBIME_SRC ./tools/build_libime_shim.sh || true; \
+	fi
+
+override_dh_auto_install:
+	install -d debian/pinyin-libime/usr/lib/python3/dist-packages
+	cp -r src/doubao_input debian/pinyin-libime/usr/lib/python3/dist-packages/
+	find debian/pinyin-libime/usr/lib/python3 -type d -name __pycache__ \
+	    -exec rm -rf {} + 2>/dev/null || true
+	find debian/pinyin-libime/usr/lib/python3 -name '*.pyc' -delete || true
+
+	# IBus 组件 exec(由 ibus-daemon 按需拉起;仅需 stdlib + gi/IBus)
+	install -d debian/pinyin-libime/usr/bin
+	printf '%s\n' \
+	    '#!/bin/sh' \
+	    '# Wrapper for the 智能拼音 IBus engine (libime core).' \
+	    'exec python3 -m doubao_input.ibus.main "$$@"' \
+	    > debian/pinyin-libime/usr/bin/doubao-input-ime
+	chmod 0755 debian/pinyin-libime/usr/bin/doubao-input-ime
+
+	# 独立登录入口(云整句凭证)
+	printf '%s\n' \
+	    '#!/bin/sh' \
+	    '# Doubao web login to obtain cloud-conversion credentials.' \
+	    'exec python3 -m doubao_input.login_app "$$@"' \
+	    > debian/pinyin-libime/usr/bin/doubao-input-login
+	chmod 0755 debian/pinyin-libime/usr/bin/doubao-input-login
+
+	# IBus 组件描述(添加输入源时可见「智能拼音」)
+	install -d debian/pinyin-libime/usr/share/ibus/component
+	install -m 0644 packaging/ibus/doubao-input.xml \
+	    debian/pinyin-libime/usr/share/ibus/component/doubao-input.xml
+
+	# 引擎图标
+	install -d debian/pinyin-libime/usr/share/icons/hicolor/128x128/apps
+	install -m 0644 src/doubao_input/resources/logo-128.png \
+	    debian/pinyin-libime/usr/share/icons/hicolor/128x128/apps/pinyin-libime.png
+
+	# Docs
+	install -d debian/pinyin-libime/usr/share/doc/pinyin-libime
+	install -m 0644 README.md LICENSE docs/design.md \
+	    debian/pinyin-libime/usr/share/doc/pinyin-libime/
+
+override_dh_missing:
+	dh_missing --fail-missing

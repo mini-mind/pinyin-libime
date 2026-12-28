@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 智能拼音 IBus 组件描述(正式打包用)。
+     安装路径:/usr/share/ibus/component/doubao-input.xml
+     <exec> 指向打包后的 console script doubao-input-ime(后续打包阶段提供);
+     dev 期用 tests/probe/P7_ibus.py 生成的 dev XML(exec 指向 dev/ibus-dev-launch.sh)。
+     字段格式参考 /usr/share/ibus/component/simple.xml。 -->
+<component>
+    <name>com.doubao.Input.IBus</name>
+    <description>Doubao Pinyin Input Component</description>
+    <exec>doubao-input-ime</exec>
+    <!-- 打包阶段与 debian/changelog 对齐版本号 -->
+    <version>1.1.0</version>
+    <author>wurong98</author>
+    <license>MIT</license>
+    <homepage>https://github.com/wurong98/doubao-input-for-linux</homepage>
+    <textdomain>doubao-input</textdomain>
+    <engines>
+        <engine>
+            <name>doubao-pinyin</name>
+            <language>zh</language>
+            <license>MIT</license>
+            <author>wurong98</author>
+            <layout>us</layout>
+            <longname>智能拼音</longname>
+            <description>智能拼音 —— 本地词库 + 云整句转换</description>
+            <icon>doubao-input</icon>
+            <symbol>拼</symbol>
+        </engine>
+    </engines>
+</component>

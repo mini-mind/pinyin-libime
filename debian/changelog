@@ -1,0 +1,15 @@
+pinyin-libime (1.0.0) noble; urgency=medium
+
+  * Initial release.
+  * 智能拼音:IBus input method powered by libime (fcitx5 engine core,
+    LGPL runtime from apt) — whole-sentence conversion, Qwerty typo
+    correction, Shift 中英切换, candidate paging.
+  * Optional cloud sentence conversion via the official Doubao web
+    endpoint, reusing the Doubao login session (doubao-input-login);
+    degrades gracefully to local-only without credentials.
+  * Fallback pure-Python dictionary engine (pinyin-data /
+    phrase-pinyin-data / jieba, all MIT) when the libime shim is absent.
+  * No voice pipeline: this package contains only the pinyin input
+    method (the voice-only predecessor stays at doubao-input-for-linux).
+
+ -- pinyin-libime contributors <code-dream@qq.com>  Sun, 28 Dec 2026 10:00:00 +0800

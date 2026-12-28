@@ -1,0 +1,39 @@
+Source: pinyin-libime
+Section: utils
+Priority: optional
+Maintainer: pinyin-libime contributors <code-dream@qq.com>
+Build-Depends:
+ debhelper-compat (= 13),
+ g++,
+ libfcitx5utils-dev,
+ libimepinyin0,
+ libimecore0,
+Standards-Version: 4.6.2
+Homepage: https://github.com/mini-mind/pinyin-libime
+Rules-Requires-Root: no
+
+Package: pinyin-libime
+Architecture: all
+Depends:
+ ${misc:Depends},
+ python3-gi,
+ gir1.2-gtk-4.0,
+ gir1.2-webkit-6.0,
+ gir1.2-ibus-1.0,
+ libgtk-4-1,
+ libwebkitgtk-6.0-4,
+ libimepinyin0,
+ libimecore0,
+ libime-data,
+ libime-data-language-model,
+Recommends:
+ ibus,
+Description: 智能拼音 — libime 整句引擎 + 豆包云整句转换 (Linux/Wayland)
+ IBus input method for GNOME/Wayland. Local whole-sentence conversion is
+ powered by libime (the fcitx5 engine core, LGPL runtime from apt) with
+ built-in Qwerty typo correction and Shift 中英切换; a pure-Python
+ dictionary engine acts as the fallback.
+ .
+ Optionally adds whole-sentence cloud conversion via the official Doubao
+ web endpoint, reusing the Doubao login session (`doubao-input-login`);
+ without credentials the local engine still works.
