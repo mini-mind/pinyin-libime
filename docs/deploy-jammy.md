@@ -40,6 +40,13 @@ Ubuntu 25.10+ 按 README 标准流程即可,本文只记 jammy 差异与已踩�
   进程没死时,新实例 `request_name` 返回 2(排队)——表现为按键走了旧逻辑、
   新代码"不生效"。换代码后重启引擎时,先 `pgrep -f "^python3 -m pinyin_libime$"`
   清干净,必要时重启 ibus-daemon。
+- **候选窗不渲染(排障)**:候选窗由面板渲染——GNOME 会话里由 gnome-shell
+  认领 `org.freedesktop.IBus.Panel`。若反复重启 daemon 后候选框消失,
+  查 `gdbus call --session --dest org.freedesktop.DBus --object-path
+  /org/freedesktop/DBus --method org.freedesktop.DBus.GetNameOwner
+  org.freedesktop.IBus.Panel`:无拥有者 = gnome-shell 面板绑定卡死,
+  注销重登一次即可;应急可在启动 daemon 时去掉 `--panel disable`,
+  用 ibus 自带的经典面板(ibus-ui-gtk3)兜底。
 - **真机 xdotool 验证务必用独立命名窗口**(`gedit --new-window 独占文件` +
   `xdotool search --name 窗口名`),`--class` 搜索会抓到用户正在用的窗口。
 
