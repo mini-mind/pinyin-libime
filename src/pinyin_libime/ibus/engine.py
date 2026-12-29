@@ -450,10 +450,11 @@ class PinyinLibimeEngine(IBus.Engine):
             if not self._pinyin:
                 return False
             if self._ctx_mode:
-                self._commit_stateful_best()
+                self._commit_stateful_best(self._current_index())
                 return True
             if self._candidates:
-                self._commit(self._candidates[0][1], self._pinyin)  # 首选
+                idx = self._current_index()
+                self._commit(self._candidates[idx][1], self._pinyin)
             else:
                 self._commit(self._pinyin, self._pinyin)            # 原始拼音
             return True
@@ -532,20 +533,30 @@ class PinyinLibimeEngine(IBus.Engine):
 
         return False
 
-    def _commit_stateful_best(self) -> None:
-        """状态化路径:反复取剩余首选直到整段选完,一次性上屏累计汉字。"""
+    def _commit_stateful_best(self, idx: int = 0) -> None:
+        """状态化路径:先选 idx 处候选,再反复取剩余首选直到整段选完,
+        一次性上屏累计汉字。"""
         eng = self._pinyin_engine
         try:
+            first = True
             for _ in range(16):
                 if not eng.ctx_candidates(limit=1):
                     break
-                eng.ctx_select(0)
+                eng.ctx_select(idx if first else 0)
+                first = False
                 if eng.ctx_is_selected():
                     self._commit(eng.ctx_selected_sentence(), self._pinyin)
                     return
         except Exception:
             logger.exception("状态化整句上屏异常")
         self._commit(self._pinyin, self._pinyin)  # 兜底:原始拼音
+
+    def _current_index(self) -> int:
+        """当前高亮候选的全局下标:默认 0(首选),翻页后跟随当前页。"""
+        if self._table is None:
+            return 0
+        pos = self._table.get_cursor_pos()
+        return pos if pos < len(self._candidates) else 0
 
     def _pick_digit(self, n: int) -> None:
         """选当前页第 n 个候选(候选表可见时才进来)。前缀词选中后剩余拼音
