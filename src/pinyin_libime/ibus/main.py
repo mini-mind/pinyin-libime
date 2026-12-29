@@ -35,6 +35,7 @@ from pinyin_libime.ibus.engine import (  # noqa: E402
     ENGINE_LICENSE,
     ENGINE_LONGNAME,
     ENGINE_NAME,
+    ENGINE_SETUP_CMD,
     ENGINE_SYMBOL,
     _icon_path,
 )
@@ -66,6 +67,8 @@ def build_component() -> IBus.Component:
         icon=_icon_path(),  # dev 解析仓库 logo,打包态回退主题图标名 pinyin-libime
         layout=ENGINE_LAYOUT,
         symbol=ENGINE_SYMBOL,
+        # 首选项命令(GNOME 设置/ibus-setup 的齿轮拉起);空串=齿轮不显示
+        setup=ENGINE_SETUP_CMD,
     )
     component.add_engine(engine_desc)
     return component
@@ -113,29 +116,46 @@ def main(argv=None) -> int:
 
     factory.connect("create-engine", on_create_engine)
 
+    # daemon 重启时本进程必须跟着退出(systemd Restart=always 会拉起新实例,
+    # daemon 也会按 XML <exec> 兜底拉起);滞留的孤儿进程只占内存还可能抢名
+    loop = GLib.MainLoop()
+
+    def _shutdown(reason: str) -> None:
+        logger.info("%s", reason)
+        loop.quit()
+
+    bus.connect("disconnected", lambda _bus: _shutdown("ibus-daemon 已断开,引擎退出"))
+
     component = build_component()
     if not bus.register_component(component):
         logger.error("bus.register_component 失败")
         return 1
     ok = bus.request_name(component.get_name(), 0)
     logger.info("组件已注册:request_name(%s) → %r", component.get_name(), ok)
+    if ok != 1:
+        # 让位协议:名字被别的实例占着(排队=2 等),立即退出。
+        # 常驻服务 Restart=always 会重试,持有者死后下次启动即接管;
+        # daemon 按 XML <exec> 兜底拉起的实例同样遵守。
+        logger.info("组件名被占,本实例让位退出")
+        return 1
+
+    # 词库预热:常驻进程启动即加载,首个输入上下文创建时零延迟
+    # (失败不致命,打字时会再试;热身约 2s,日志见 engine.log)
+    try:
+        _get_pinyin_engine()
+        logger.info("词库预热完成")
+    except Exception:
+        logger.exception("词库预热异常(推迟到首次打字)")
 
     # 用户扩展词库每日自动更新(内置;PINYIN_LIBIME_AUTO_UPDATE=0 关闭)
     from pinyin_libime.ibus.engine import _schedule_auto_update
 
     _schedule_auto_update()
 
-    try:
-        gi.require_version("Gtk", "4.0")
-        from gi.repository import Gtk  # noqa: F401
-
-        logger.info("进入 Gtk.main()(阻塞,正常;Ctrl+C 或 ibus-daemon 退出时结束)")
-        Gtk.main()
-    except Exception as e:
-        # GTK4 已移除 Gtk.main()(1.5.34 + GTK4 实测 AttributeError),
-        # 回退 GLib.MainLoop —— 同一个 GLib 主循环,IBus 引擎只需要它
-        logger.info("Gtk.main() 不可用(%s: %s),使用 GLib.MainLoop", type(e).__name__, e)
-        GLib.MainLoop().run()
+    # GLib 主循环即可(IBus 引擎只需要它;曾尝试 Gtk.main() 再回退,但
+    # GTK4 已移除 Gtk.main() 且它不受断线退出控制,统一走 MainLoop)
+    logger.info("进入主循环(阻塞,正常;Ctrl+C 或 ibus-daemon 断开时结束)")
+    loop.run()
     return 0
 
 

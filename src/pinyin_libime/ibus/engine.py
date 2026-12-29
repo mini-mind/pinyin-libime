@@ -11,10 +11,15 @@
     数字选前缀词后剩余拼音继续组串(逐字选词),否则整句直出(无状态退化);
     数字 1-9 选当前页候选;Space 上屏首选 / Enter 上屏原始拼音;
     Backspace 删末字符;Esc 清空。
-  - 候选窗可见时 `,`/`.` 翻页;候选窗不可见时按标点逻辑处理:
+  - 候选窗可见时 `,` `.` `-` `=` `[` `]` 翻页;不可见时按标点逻辑处理:
     组串中先上屏当前候选再追加全角标点,非组串直接输出全角标点,
-    数字后半角放行(如 3.14);其余中文标点(;:?!()<>)恒走标点逻辑。
+    数字后半角放行(如 3.14)。标点表照搬 fcitx5 官方 punc.mb.zh_CN
+    (含 \\→、^→……_→——`→·~→～ 等);" 和空闲态的 ' 为成对引号(开/闭交替),
+    组串中 ' 仍是隔音符;# $ % { } 半角直通(上游默认)。
     Page_Up/Page_Down 恒为翻页。Ctrl/Alt/Super 一律放行;开头不能是 `'`。
+  - 学习:整段选词上屏前把词句写入用户语言模型 bigram 历史(即时持久化到
+    ~/.local/state/pinyin-libime/user.bigram,fcitx5 同款)——逐字选过一次的
+    常用语,下次同样的拼音串自动排到首选。
   - commit 后调 engine.handle_commit(pinyin, hanzi)(契约接口,stub 是 no-op)。
 
 日志:全程 logging.INFO(组串变化、commit);所有入口都有异常兜底,
@@ -32,6 +37,8 @@ import gi
 
 gi.require_version("IBus", "1.0")
 from gi.repository import IBus, GLib  # noqa: E402
+
+from pinyin_libime import config  # noqa: E402  (用户首选项,容错读取)
 
 logger = logging.getLogger(__name__)
 
@@ -51,22 +58,72 @@ ENGINE_SYMBOL = "拼"
 ENGINE_ICON = "pinyin-libime"  # 打包态: hicolor 主题图标名(配合 debian/install)
 
 # ----- 行为参数 -----
-PAGE_SIZE = 9  # 候选窗每页数量,labels 1..9
+DEFAULT_PAGE_SIZE = config.get_settings()["page_size"]  # 默认每页候选数(首选项可改 3..9)
 
-# 中文标点映射(IBus keyval → 全角)。候选窗不可见时:组串中先上屏当前候选
-# 再追加;数字后半角放行(如 3.14);英文模式不经过这里。
-# 逗号/句号在候选窗可见时优先翻页(见 _match_key)。
+# 首选项命令(GNOME 设置/ibus-setup 的齿轮拉起;找到才登记,找不到齿轮隐藏)
+ENGINE_SETUP_CMD = os.path.join(
+    os.path.expanduser("~"), ".local/bin/pinyin-libime-setup"
+)
+if not os.path.isfile(ENGINE_SETUP_CMD):
+    ENGINE_SETUP_CMD = ""
+
+# 中文标点映射(照搬 fcitx5-chinese-addons 官方 punc.mb.zh_CN 的默认形态,
+# 2026-12 取自上游 master)。候选窗不可见时:组串中先上屏当前候选再追加;
+# 数字后半角放行(如 3.14);英文模式不经过这里。
+# 与上游的差异(有意为之):
+#   - # $ % { } 上游默认半角直通(循环第二项才是全角)——照搬直通,不碍编程;
+#   - , . - = [ ] 兼职候选窗翻页(见 _PUNCT_PAGE_KEYS),空闲时输出全角形态
+#     (上游 - = 无条目放行半角,这里按主流输入法给全角,已记录);
+#   - 上游的多次按键循环形态(如 [ → 【「『❲［[)不做,取第一形态。
 _PUNCT_MAP = {
+    IBus.KEY_grave: "·",          # 间隔号(上游循环第二项,主流输入法默认)
+    IBus.KEY_underscore: "——",
+    IBus.KEY_asciicircum: "……",
+    IBus.KEY_exclam: "！",
+    IBus.KEY_question: "？",
     IBus.KEY_semicolon: "；",
     IBus.KEY_colon: "：",
-    IBus.KEY_question: "？",
-    IBus.KEY_exclam: "！",
-    IBus.KEY_parenleft: "（",
-    IBus.KEY_parenright: "）",
+    IBus.KEY_backslash: "、",      # 顿号(上游官方映射)
     IBus.KEY_less: "《",
     IBus.KEY_greater: "》",
+    IBus.KEY_parenleft: "（",
+    IBus.KEY_parenright: "）",
+    IBus.KEY_asciitilde: "～",
 }
-_PUNCT_PAGE_KEYS = {IBus.KEY_comma: "，", IBus.KEY_period: "。"}
+# 成对标点(官方 " → “ ”、' → ‘ ’):每次按键在开/闭之间交替。
+# 注意 ' 在组串中仍是隔音符(_match_key 里先于这里判断),空闲时才是引号。
+_PUNCT_PAIRED = {
+    IBus.KEY_quotedbl: ("“", "”"),
+    IBus.KEY_apostrophe: ("‘", "’"),
+}
+# 开引号 → (开, 闭),_handle_press 按 _pair_open 交替取
+_PAIR_CHARS = {open_c: (open_c, close_c)
+               for open_c, close_c in _PUNCT_PAIRED.values()}
+# 候选窗可见时优先翻页、不可见时按标点处理的键:(全角标点, 翻页方向)
+_PUNCT_PAGE_KEYS = {
+    IBus.KEY_comma: ("，", "up"),
+    IBus.KEY_period: ("。", "down"),
+    IBus.KEY_minus: ("－", "up"),
+    IBus.KEY_equal: ("＝", "down"),
+    IBus.KEY_bracketleft: ("【", "up"),
+    IBus.KEY_bracketright: ("】", "down"),
+}
+# 全角标点 → 翻页方向(_handle_press 按字符反查)
+_PUNCT_PAGE_DIRS = {ch: d for ch, d in _PUNCT_PAGE_KEYS.values()}
+
+# 模糊音热生效:进程内记录上次注入的位掩码,变了才调垫片
+_last_fuzzy_mask: int | None = None
+
+
+def _apply_fuzzy(engine, mask: int) -> None:
+    """把模糊音位掩码注入拼音引擎(垫片/引擎不支持时静默跳过)。"""
+    global _last_fuzzy_mask
+    if mask == _last_fuzzy_mask:
+        return
+    setter = getattr(engine, "set_fuzzy_flags", None)
+    if callable(setter) and setter(mask):
+        _last_fuzzy_mask = mask
+        logger.info("模糊音已应用: mask=%#x", mask)
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -173,8 +230,9 @@ def _schedule_auto_update() -> None:
 
 def _auto_update_tick() -> bool:
     try:
-        if not UPDATE_STAMP.exists() or (
-            time.time() - UPDATE_STAMP.stat().st_mtime >= AUTO_UPDATE_INTERVAL_SEC
+        if config.get_settings().get("auto_update", True) and (
+            not UPDATE_STAMP.exists()
+            or time.time() - UPDATE_STAMP.stat().st_mtime >= AUTO_UPDATE_INTERVAL_SEC
         ):
             _run_auto_update()
     except Exception:
@@ -240,7 +298,10 @@ class PinyinLibimeEngine(IBus.Engine):
         self._ctx_mode = False      # 状态化组串(逐字选词)是否可用
         self._after_digit = False   # 数字后半角标点放行(如 3.14)
         self._punct_consumed = False
+        self._pair_state: dict[str, bool] = {}  # 各成对标点键独立的开/闭交替
+        self._page_size: int = config.get_settings()["page_size"]
         self._pinyin_engine = _get_pinyin_engine()
+        _apply_fuzzy(self._pinyin_engine, config.fuzzy_mask(config.get_settings()))
         self._prop = IBus.Property.new(
             key="mode",
             type=IBus.PropType.NORMAL,
@@ -361,7 +422,11 @@ class PinyinLibimeEngine(IBus.Engine):
         if IBus.KEY_A <= keyval <= IBus.KEY_Z:
             return "letter", chr(keyval).lower()  # Shift 大写字母也进组串
         if keyval == IBus.KEY_apostrophe:
-            return "letter", "'"
+            if self._pinyin:
+                return "letter", "'"  # 组串中:隔音符(xi'an→西安)
+            return "pair", "‘"        # 空闲:成对标点(官方 ' → ‘ ’)
+        if keyval == IBus.KEY_quotedbl:
+            return "pair", "“"
         if IBus.KEY_1 <= keyval <= IBus.KEY_9:
             return "digit", chr(keyval)
         if keyval == IBus.KEY_0:
@@ -378,7 +443,8 @@ class PinyinLibimeEngine(IBus.Engine):
             return "page_up", ""
         if keyval in (IBus.KEY_Page_Down, getattr(IBus, "KEY_KP_Page_Down", 0xff9b)):
             return "page_down", ""
-        punct = _PUNCT_MAP.get(keyval) or _PUNCT_PAGE_KEYS.get(keyval)
+        page_key = _PUNCT_PAGE_KEYS.get(keyval)
+        punct = _PUNCT_MAP.get(keyval) or (page_key[0] if page_key else None)
         if punct:
             return "punct", punct
         return "PASS", ""
@@ -393,7 +459,7 @@ class PinyinLibimeEngine(IBus.Engine):
             return bool(self._pinyin)
         if action in ("page_up", "page_down"):
             return self._table_shown
-        if action == "punct":
+        if action in ("punct", "pair"):
             consumed = self._punct_consumed
             self._punct_consumed = False
             return consumed
@@ -417,10 +483,18 @@ class PinyinLibimeEngine(IBus.Engine):
         except Exception:
             pass
 
+    def _sync_settings(self) -> None:
+        """组串键入前同步首选项。模糊音必须在键入前生效——libime 的 ctx
+        lattice 随键入增量构建,键入后改位掩码不会重排已构建的前缀路径。"""
+        cfg = config.get_settings()
+        self._page_size = cfg["page_size"]
+        _apply_fuzzy(self._pinyin_engine, config.fuzzy_mask(cfg))
+
     def _handle_press(self, action, ch) -> bool:
         if action == "letter":
             if ch == "'" and not self._pinyin:
                 return False  # 开头不能是 '
+            self._sync_settings()
             self._after_digit = False
             if self._ctx_start_if_needed():
                 try:
@@ -487,15 +561,36 @@ class PinyinLibimeEngine(IBus.Engine):
             self._reset()
             return True
 
+        if action == "pair":
+            # 成对标点(" → “ ”、' → ‘ ’):各自开/闭交替;组串中先上屏当前最佳
+            open_c, close_c = _PAIR_CHARS[ch]
+            opening = self._pair_state.get(ch, True)
+            out = open_c if opening else close_c
+            self._pair_state[ch] = not opening
+            if self._pinyin:
+                if self._ctx_mode:
+                    self._commit_stateful_best()
+                elif self._candidates:
+                    self._commit(self._candidates[0][1], self._pinyin)
+                else:
+                    self._commit(self._pinyin, self._pinyin)
+            elif self._after_digit:
+                return False  # 数字后半角场景(如 3'5")放行
+            self.commit_text(IBus.Text.new_from_string(out))
+            self._after_digit = False
+            self._punct_consumed = True
+            logger.info("成对标点: %r(下次→%s)", out, "开" if not opening else "闭")
+            return True
+
         if action == "punct":
             if self._table_shown and self._table is not None \
-                    and ch in _PUNCT_PAGE_KEYS.values():
-                # 候选窗可见:逗号/句号优先翻页(用户习惯),标点退居其次
-                if ch == "，":
+                    and ch in _PUNCT_PAGE_DIRS:
+                # 候选窗可见:逗号/句号/减号等号方括号优先翻页,标点退居其次
+                if _PUNCT_PAGE_DIRS[ch] == "up":
                     self._table.page_up()
                 else:
                     self._table.page_down()
-                logger.info("标点键翻页: %r", ch)
+                logger.info("标点键翻页: %r (%s)", ch, _PUNCT_PAGE_DIRS[ch])
                 self.update_lookup_table(self._table, True)
                 self._punct_consumed = True
                 return True
@@ -545,11 +640,24 @@ class PinyinLibimeEngine(IBus.Engine):
                 eng.ctx_select(idx if first else 0)
                 first = False
                 if eng.ctx_is_selected():
+                    self._learn_selected(eng)
                     self._commit(eng.ctx_selected_sentence(), self._pinyin)
                     return
         except Exception:
             logger.exception("状态化整句上屏异常")
         self._commit(self._pinyin, self._pinyin)  # 兜底:原始拼音
+
+    def _learn_selected(self, eng) -> None:
+        """整段选中、上屏前调用:把词句写进用户语言模型 bigram 历史。
+
+        这是"常用语排第一"的正解(fcitx5 同款):逐字选过一次的词句,
+        下次同样的拼音串会被历史加分直接排到首位。失败只记日志。
+        """
+        try:
+            if eng.learn():
+                logger.info("学习: %r", eng.ctx_selected_sentence())
+        except Exception:
+            logger.exception("学习异常(忽略,不影响上屏)")
 
     def _current_index(self) -> int:
         """当前高亮候选的全局下标:默认 0(首选),翻页后跟随当前页。"""
@@ -561,8 +669,8 @@ class PinyinLibimeEngine(IBus.Engine):
     def _pick_digit(self, n: int) -> None:
         """选当前页第 n 个候选(候选表可见时才进来)。前缀词选中后剩余拼音
         继续组串(候选框保持),整段选完才上屏。"""
-        page = self._table.get_cursor_pos() // PAGE_SIZE if self._table else 0
-        index = page * PAGE_SIZE + (n - 1)
+        page = self._table.get_cursor_pos() // self._page_size if self._table else 0
+        index = page * self._page_size + (n - 1)
         if index >= len(self._candidates):
             logger.info("数字 %d: 当前页无此候选(index=%d 共%d个),忽略",
                         n, index, len(self._candidates))
@@ -572,6 +680,7 @@ class PinyinLibimeEngine(IBus.Engine):
             try:
                 eng.ctx_select(index)
                 if eng.ctx_is_selected():
+                    self._learn_selected(eng)
                     self._commit(eng.ctx_selected_sentence(), self._pinyin)
                 else:
                     self._refresh()  # 选中前缀词:候选窗继续给剩余拼音
@@ -590,6 +699,9 @@ class PinyinLibimeEngine(IBus.Engine):
         if not self._pinyin:
             self._reset()
             return
+        # 每页候选数热生效(一次 stat,mtime 变了才重新解析);
+        # 模糊音在键入前同步(见 _sync_settings),这里不重复
+        self._page_size = config.get_settings()["page_size"]
         preedit = self._pinyin
         if self._ctx_mode:
             try:
@@ -628,7 +740,7 @@ class PinyinLibimeEngine(IBus.Engine):
             cands.append((text, text))
         self._candidates = cands  # ← 状态里必须存,数字选词/Space首选都读它
 
-        table = IBus.LookupTable.new(PAGE_SIZE, 0, True, False)
+        table = IBus.LookupTable.new(self._page_size, 0, True, False)
         for label in "123456789":
             table.append_label(IBus.Text.new_from_string(label))
         for display, _text in cands:
@@ -638,7 +750,7 @@ class PinyinLibimeEngine(IBus.Engine):
         if cands:
             self.update_lookup_table(table, True)
             self._table_shown = True
-            logger.info("候选表: %s", [d for d, _t in cands[:PAGE_SIZE]])
+            logger.info("候选表: %s", [d for d, _t in cands[:self._page_size]])
         else:
             self.hide_lookup_table()
             self._table_shown = False

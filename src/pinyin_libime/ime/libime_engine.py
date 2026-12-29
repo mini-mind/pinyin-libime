@@ -130,8 +130,15 @@ class LibimePinyinEngine:
         # ——多槽位同时挂载在 libime 1.0.11 上有候选相互干扰的问题。
         self.reload_extra_dicts()
         self._setup_ctx_bindings()
+        # 用户语言模型历史(打字学习成果,fcitx5 user bigram 同款)
+        self._user_model_path = os.environ.get(
+            "PINYIN_LIBIME_USER_MODEL",
+            str(Path.home() / ".local/state/pinyin-libime/user.bigram"),
+        )
+        self.load_user_model(self._user_model_path)
         logger.info(
-            "libime 引擎就绪: dict=%s lm=%s", dict_path, lm_path
+            "libime 引擎就绪: dict=%s lm=%s user_model=%s",
+            dict_path, lm_path, self._user_model_path,
         )
 
     def _extra_dict_files(self) -> list[Path]:
@@ -212,6 +219,9 @@ class LibimePinyinEngine:
             ),
             "lbi_ctx_select": (ctypes.c_int, [ctypes.c_void_p, ctypes.c_int]),
             "lbi_ctx_selected": (ctypes.c_int, [ctypes.c_void_p]),
+            "lbi_ctx_learn": (ctypes.c_int, [ctypes.c_void_p]),
+            "lbi_user_model_load": (ctypes.c_int, [ctypes.c_void_p, ctypes.c_char_p]),
+            "lbi_user_model_save": (ctypes.c_int, [ctypes.c_void_p, ctypes.c_char_p]),
             "lbi_ctx_selected_sentence": (
                 ctypes.c_int,
                 [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int],
@@ -258,7 +268,89 @@ class LibimePinyinEngine:
         return [c for c in joined.split("\n") if c][:limit]
 
     def handle_commit(self, pinyin: str, hanzi: str) -> None:
-        """用户词频钩子;libime 用户词库持久化留待后续。"""
+        """用户词频钩子;学习走 learn() → 用户语言模型历史(learn 后即持久化)。"""
+
+    def learn(self) -> bool:
+        """整段选中后把已选词句写入用户语言模型历史(下次同拼音串首选)。
+
+        仅状态化路径有效(ctx 处于 selected 态);垫片过旧返回 False。
+        """
+        if self._lib is None or self._ctx is None:
+            return False
+        fn = getattr(self._lib, "lbi_ctx_learn", None)
+        if fn is None:
+            return False
+        if fn.argtypes is None:
+            fn.argtypes = [ctypes.c_void_p]
+            fn.restype = ctypes.c_int
+        try:
+            r = fn(self._ctx)
+            if r == 1:  # 垫片:1=已学习(selected),0=未整段选中(libime no-op)
+                # 学习即持久化(人工打字频率,文件 KB 级,进程被杀也不丢)
+                self.save_user_model()
+                return True
+            return False
+        except Exception:
+            logger.exception("ctx_learn 异常(忽略)")
+            return False
+
+    def load_user_model(self, path: str) -> bool:
+        """载入用户语言模型历史(文件缺失不算错误)。"""
+        if self._lib is None or self._im is None:
+            return False
+        fn = getattr(self._lib, "lbi_user_model_load", None)
+        if fn is None:
+            return False
+        if fn.argtypes is None:
+            fn.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+            fn.restype = ctypes.c_int
+        try:
+            ok = fn(self._im, str(path).encode("utf-8")) == 0
+            if ok and Path(path).exists():
+                logger.info("用户语言模型历史已载入: %s", path)
+            return ok
+        except Exception:
+            logger.exception("user_model_load 异常(忽略)")
+            return False
+
+    def save_user_model(self, path: str | None = None) -> bool:
+        """持久化用户语言模型历史(每次学习后调用;文件 KB 级)。"""
+        if self._lib is None or self._im is None:
+            return False
+        path = path or self._user_model_path
+        fn = getattr(self._lib, "lbi_user_model_save", None)
+        if fn is None:
+            return False
+        if fn.argtypes is None:
+            fn.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+            fn.restype = ctypes.c_int
+        try:
+            p = Path(path)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            return fn(self._im, str(p).encode("utf-8")) == 0
+        except Exception:
+            logger.exception("user_model_save 异常(忽略)")
+            return False
+
+    def set_fuzzy_flags(self, mask: int) -> bool:
+        """注入用户模糊音位(libime PinyinFuzzyFlag 位或,见 config.py)。
+
+        垫片过旧(无 lbi_set_fuzzy_flags 符号)返回 False,调用方静默跳过。
+        """
+        if self._lib is None or self._im is None:
+            return False
+        fn = getattr(self._lib, "lbi_set_fuzzy_flags", None)
+        if fn is None:
+            logger.info("垫片无模糊音接口(过旧),忽略 mask=%#x", mask)
+            return False
+        if fn.argtypes is None:
+            fn.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+            fn.restype = ctypes.c_int
+        try:
+            return fn(self._im, int(mask)) == 0
+        except Exception:
+            logger.exception("set_fuzzy_flags 异常(忽略)")
+            return False
 
     def load_extra_dict(self, path: str, idx: int = 1) -> None:
         """加载用户扩展词库:文本(.txt,「汉字 拼音'拼音 [概率]」)或

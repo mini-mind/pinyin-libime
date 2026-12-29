@@ -49,6 +49,53 @@ Ubuntu 25.10+ 按 README 标准流程即可,本文只记 jammy 差异与已踩�
   用 ibus 自带的经典面板(ibus-ui-gtk3)兜底。
 - **真机 xdotool 验证务必用独立命名窗口**(`gedit --new-window 独占文件` +
   `xdotool search --name 窗口名`),`--class` 搜索会抓到用户正在用的窗口。
+  且不要在 gedit 打开期间清空其文件(触发外部修改对话框抢焦点)。
+- **重启引擎进程后 daemon 不会自动重绑输入上下文**:systemctl restart 后
+  按键完全放行(engine.log 无新行),须 `ibus engine pinyin-libime` 重新激活。
+- **占名让位协议**:main.py 在 request_name != 1 时退出(排队=2 立即让位)。
+  注意 daemon 按 XML exec 拉起的实例和 systemd 常驻实例功能相同,谁先注册
+  谁服务输入,另一方循环让位属正常(systemd 侧表现为 activating 抖动)。
+  若发现按键走旧逻辑而 engine.log 无新行,优先怀疑有旧代码实例持名——
+  清进程后重启 ibus-daemon(其组件注册表记得死进程)再拉起。
+- **ibus-daemon 组件注册表不会热更新**:改了 /usr/share/ibus/component/ 下的
+  XML 后需 `sudo ibus write-cache --system` **并重启 ibus-daemon** 才生效
+  (运行时 register_component 的 setup 等字段不会被 daemon 采纳进 engine 列表)。
+
+## 打字学习(用户语言模型)
+
+- 整段选词上屏前调 `ctx.learn()`(垫片 `lbi_ctx_learn`,返回 selected 态,
+  未整段选中不虚报),把词句写入 UserLanguageModel bigram 历史——
+  **即时持久化**到 `~/.local/state/pinyin-libime/user.bigram`(KB 级),
+  启动时 `lbi_user_model_load` 载回。fcitx5 同款 substrate(libime 原生)。
+- 效果:词库里没有的词(如「触发词」)逐字选一次后,同拼音串下次直接首选;
+  无需词库条目——句路径(触发+词)被历史加分后胜出。
+- 测试:`tests/test_libime_engine.py::test_learn_promotes_user_word`(跨实例)、
+  `test_learn_requires_full_selection`。
+
+## 标点表
+
+照搬 fcitx5-chinese-addons `modules/punctuation/punc.mb.zh_CN`(上游 master
+2026-12),取每个键的第一形态:`\ → 、`、`^ → ……`、`_ → ——`、`` ` → ·``、
+`~ → ～` 等;成对引号 `" → “”`、`' → ‘’` 按键交替('在组串中仍是隔音符);
+`# $ % { }` 上游默认半角直通,照搬。与上游差异(有意):- = [ ] 空闲时给
+全角(上游放行半角),因它们在本引擎兼职翻页键,与主流输入法一致。
+
+## 首选项
+
+- 对话框:`src/pinyin_libime/setup.py`(GTK3),入口 `~/.local/bin/pinyin-libime-setup`,
+  由 GNOME 设置输入源齿轮(engine XML/注册时的 `setup` 属性)、ibus-setup、
+  应用列表 desktop 三路拉起;`--selftest` 冒烟(构建不弹窗)。
+- 配置文件:`~/.config/pinyin-libime/settings.json`(`page_size`、`fuzzy`、
+  `auto_update`),容错读取,坏值回默认。
+- **热生效路径**:引擎每次组串键入前 stat 一次 mtime——`page_size` 直接生效;
+  模糊音位掩码变化才注入垫片 `lbi_set_fuzzy_flags`。注意必须在**键入前**同步:
+  libime 的 ctx lattice 随键入增量构建,键入后改掩码不会重排已构建前缀
+  (实测 zangsan 首选变成「昂三」即此因)。
+- 模糊音位定义与 libime 1.0.11 `PinyinFuzzyFlag` 锁定(tests/test_config.py
+  有断言);垫片在 mask≠0 时固定携带 `Inner|InnerShort`(fcitx5 恒开的
+  内部切分位),mask=0 恢复出厂全 0 位;1.1.8+ 上保留 Correction 位不抹掉。
+- 词库每日自动更新受 `auto_update` 开关;`PINYIN_LIBIME_AUTO_UPDATE=0` 仍为
+  硬关闭(优先级最高)。
 
 ## 词库扩展与常规更新
 
@@ -88,7 +135,8 @@ Ubuntu 25.10+ 按 README 标准流程即可,本文只记 jammy 差异与已踩�
 | libime 1.0.11 头文件 | `~/src/libime` |
 | 引擎包装器 | `~/.local/bin/pinyin-libime-ime`(PYTHONPATH → 源码,系统 python3,零 pip 依赖) |
 | 组件 XML | `/usr/share/ibus/component/pinyin-libime.xml`(sudo) |
-| 引擎进程 | systemd 用户服务 `pinyin-libime-ime.service` **登录即常驻**(词库在会话开始时预热,打字零首次延迟);持有组件名后其他实例自动让位退出;daemon 亦可按 XML `<exec>` 按需拉起作为兜底 |
+| 引擎进程 | systemd 用户服务 `pinyin-libime-ime.service` **登录即常驻**(注册即预热词库,打字零首次延迟);持有组件名后其他实例自动让位退出;daemon 亦可按 XML `<exec>` 按需拉起作为兜底 |
+| 首选项 | `~/.local/bin/pinyin-libime-setup` + 应用列表 `~/.local/share/applications/pinyin-libime-setup.desktop`;配置 `~/.config/pinyin-libime/settings.json` |
 | 用户扩展词库 | `~/.local/share/pinyin-libime/extra.dict`(包装器自动经 `PINYIN_LIBIME_EXTRA_DICT` 加载;格式见 `docs/examples/extra-dict.txt`) |
 | 登录激活 | `pinyin-libime-activate.service` → `~/.local/bin/pinyin-libime-activate`(等待引擎注册后 `ibus engine pinyin-libime`,兜 gnome-shell 激活竞态) |
 
@@ -98,13 +146,18 @@ Ubuntu 25.10+ 按 README 标准流程即可,本文只记 jammy 差异与已踩�
 ## 验证
 
 ```bash
-# 单测(41 过,1 跳过=纠正;含逐字选词/混合预编辑/扩展词库用例)
-uv run --with pytest --no-project pytest tests/test_ime_engine.py tests/test_libime_engine.py
+# 单测(52 过,1 跳过=纠正;含逐字选词/扩展词库/模糊音/首选项/学习闭环用例)
+uv run --with pytest --no-project pytest tests/
 
-# 真机 xdotool(独立命名窗口):
+# 真机 xdotool(独立命名窗口;重启引擎后先 ibus engine pinyin-libime 重新激活):
 #   nihao+space        → 你好
 #   nihao+逗号         → 你好，
 #   gesiqizhi+space    → 各司其职(扩展词库)
-#   gesiqizhi 翻页选「各」+space → 各…(剩余拼音继续组串,候选窗不断流)
+#   shi + = 或 ] 下翻 +1 → 史(第2页首项);再 - 或 [ 上翻 +1 → 是
+#   空闲 \ ^ _ ~ `     → 、…… —— ～ ·(fcitx5 官方表)
+#   空闲 " " 与 ' '    → “” ‘’(开/闭交替)
+#   tishici 选「提示词」再打 tishici+space → 直接首选(学习生效)
+#   首选项 page_size=5 → shi + = 下翻 +1 → 石(第2页从 idx5 起,热生效)
+#   首选项 z↔zh 模糊音 → zangsan+space → 张三(热生效)
 #   3.14               → 3.14(数字后半角放行)
 ```

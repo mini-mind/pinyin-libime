@@ -25,10 +25,25 @@
 #include <libime/core/userlanguagemodel.h>
 
 #include <cstdio>
+#include <cstring>
+#include <fstream>
 #include <memory>
 #include <string>
 
 using namespace libime;
+
+// zstd 帧魔数(28 B5 2F FD):新版 libime 二进制词库(v2,zstd 压缩)的特征头
+namespace {
+bool looksLikeZstd(const char* file) {
+    static const unsigned char MAGIC[4] = {0x28, 0xB5, 0x2F, 0xFD};
+    std::ifstream f(file, std::ios::binary);
+    unsigned char head[4] = {0, 0, 0, 0};
+    if (f.read(reinterpret_cast<char*>(head), sizeof(head))) {
+        return std::memcmp(head, MAGIC, sizeof(head)) == 0;
+    }
+    return false;
+}
+}  // namespace
 
 extern "C" {
 
@@ -135,6 +150,33 @@ int lbi_capability_flags(void) {
 #endif
 }
 
+// 用户模糊音位掩码(libime PinyinFuzzyFlag,见 src/pinyin_libime/config.py)。
+// Inner/InnerShort 是 fcitx5 恒开的内部切分位(如 xian→xi'an 的粘连性歧义),
+// 随模糊音一并启用;mask=0 关闭模糊音,恢复 libime 出厂行为(全部 0 位)。
+// 1.1.8+ 上不得抹掉拼写纠正位。0=成功,-1=失败。
+int lbi_set_fuzzy_flags(void* p, unsigned mask) {
+    if (!p) {
+        return -1;
+    }
+    try {
+        auto* im = static_cast<PinyinIME*>(p);
+        PinyinFuzzyFlags flags(PinyinFuzzyFlag::None);
+#ifdef LIBIME_SHIM_HAS_CORRECTION
+        if (im->fuzzyFlags().test(PinyinFuzzyFlag::Correction)) {
+            flags = flags | PinyinFuzzyFlag::Correction;
+        }
+#endif
+        if (mask) {
+            flags = flags | PinyinFuzzyFlags(static_cast<PinyinFuzzyFlag>(mask))
+                    | PinyinFuzzyFlag::Inner | PinyinFuzzyFlag::InnerShort;
+        }
+        im->setFuzzyFlags(flags);
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 状态化上下文(v2 逐字选词):PinyinContext 本身有状态——type/select 之后
 // 候选针对剩余拼音重新生成,selectedSentence 累计已选汉字。这是主流"选一个
@@ -193,6 +235,70 @@ void lbi_ctx_clear(void* p) {
             static_cast<PinyinContext*>(p)->clear();
         } catch (...) {
         }
+    }
+}
+
+// 整段选完后调用:把已选词句写入用户语言模型 bigram 历史(fcitx5 learn 同款)。
+// 之后同样的拼音串,该词句路径会被历史加分排到前面——这是"常用语排第一"的
+// 正解(词不在词库也能以词组句路径胜出)。返回 1=已学习(selected),
+// 0=未整段选中(libime 内部 no-op),-1=异常。
+int lbi_ctx_learn(void* p) {
+    if (!p) {
+        return -1;
+    }
+    try {
+        auto* ctx = static_cast<PinyinContext*>(p);
+        ctx->learn();
+        return ctx->selected() ? 1 : 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
+// 用户语言模型历史持久化(fcitx5 user bigram 同款;跨进程/重启恢复学习成果)。
+// load 在 create 后任意时机调用(追加合并);save 随时可调,文件很小。
+static UserLanguageModel* userModelOf(void* im) {
+    auto* ime = static_cast<PinyinIME*>(im);
+    return dynamic_cast<UserLanguageModel*>(ime->model());
+}
+
+int lbi_user_model_load(void* im, const char* path) {
+    if (!im || !path) {
+        return -1;
+    }
+    try {
+        auto* model = userModelOf(im);
+        if (!model) {
+            return -1;
+        }
+        std::ifstream in(path, std::ios::binary);
+        if (!in) {
+            return 0;  // 首次使用没有历史文件,不算错误
+        }
+        model->load(in);
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
+int lbi_user_model_save(void* im, const char* path) {
+    if (!im || !path) {
+        return -1;
+    }
+    try {
+        auto* model = userModelOf(im);
+        if (!model) {
+            return -1;
+        }
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            return -1;
+        }
+        model->save(out);
+        return 0;
+    } catch (...) {
+        return -1;
     }
 }
 
@@ -301,6 +407,7 @@ int lbi_ctx_rest_pinyin(void* p, char* out, int cap) {
 }
 
 // 用户扩展词库(文本格式「汉字 拼音'拼音 [概率]」),载入 1 号槽位
+int lbi_load_extra_dict_at(void* im, int idx, const char* file);  // 前置声明(下方定义)
 int lbi_load_extra_dict(void* im, const char* file) {
     return lbi_load_extra_dict_at(im, 1, file);
 }
@@ -312,11 +419,10 @@ int lbi_load_extra_dict_at(void* im, int idx, const char* file) {
         return -1;
     }
     try {
-        const std::string path(file);
-        const auto format = path.size() >= 5 &&
-                                    path.compare(path.size() - 5, 5, ".dict") == 0
-                                ? PinyinDictFormat::Binary
-                                : PinyinDictFormat::Text;
+        // 按内容嗅探而非扩展名:zstd 魔数(28 B5 2F FD)→ 二进制,否则文本。
+        // 用户词库惯用 extra.dict 文件名但内容是文本,按扩展名会误判。
+        const auto format = looksLikeZstd(file) ? PinyinDictFormat::Binary
+                                                : PinyinDictFormat::Text;
         static_cast<PinyinIME*>(im)->dict()->load(
             static_cast<size_t>(idx), file, format);
         return 0;

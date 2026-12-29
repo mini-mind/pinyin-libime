@@ -167,3 +167,90 @@ def test_perf(engine):
     for _ in range(200):
         engine.convert("jintiandetianqi", 50)
     assert (time.time() - t0) < 10  # 200 次远低于 1s,留裕量
+
+
+# ------------------------------------------------------------------ 模糊音
+
+
+def test_fuzzy_z_zh(engine):
+    """z↔zh 模糊音:zangsan 应给出 张三;关闭后恢复基线(藏三)。"""
+    baseline = engine.convert("zangsan", 8)
+    assert "张三" not in baseline[:5]
+    if not engine.set_fuzzy_flags(0):
+        pytest.skip("垫片无 lbi_set_fuzzy_flags(过旧)")
+    try:
+        assert engine.set_fuzzy_flags(1 << 12)  # PinyinFuzzyFlag::Z_ZH
+        fuzzy = engine.convert("zangsan", 8)
+        assert "张三" in fuzzy[:5], f"模糊音候选缺失: {fuzzy}"
+    finally:
+        assert engine.set_fuzzy_flags(0)
+    assert engine.convert("zangsan", 8)[:5] == baseline[:5]
+
+
+def test_fuzzy_off_keeps_baseline(engine):
+    """mask=0 必须精确回到出厂行为(全 0 位),不影响既有候选排序。"""
+    ref = engine.convert("jintiandetianqi", 5)
+    assert engine.set_fuzzy_flags(1 << 8)   # C_CH
+    assert engine.set_fuzzy_flags(1 << 12)  # Z_ZH
+    assert engine.set_fuzzy_flags(0)
+    assert engine.convert("jintiandetianqi", 5) == ref
+    assert engine.convert("jintiandetianqi", 5)[0] == "今天的天气"
+
+
+def _pick_full(engine, py: str, word: str) -> bool:
+    """模拟逐字选词到整段选中(与引擎空格/数字路径同构)"""
+    assert engine.ctx_start()
+    engine.ctx_type(py)
+    t = next((i for i, c in enumerate(engine.ctx_candidates(50)) if c == word), None)
+    if t is not None:
+        engine.ctx_select(t)
+    else:  # 前缀两步
+        pre = word[:-1]
+        cands = engine.ctx_candidates(50)
+        t1 = next((i for i, c in enumerate(cands) if c.startswith(pre)), None)
+        if t1 is None:
+            return False
+        engine.ctx_select(t1)
+        rest = engine.ctx_candidates(50)
+        t2 = next((i for i, c in enumerate(rest) if c == word), None)
+        if t2 is None:
+            return False
+        engine.ctx_select(t2)
+    return engine.ctx_is_selected()
+
+
+def test_learn_promotes_user_word(tmp_path):
+    """学习闭环:逐字选过一次的词句,全新实例同拼音串排到首选(fcitx5 同款)。"""
+    um = tmp_path / "user.bigram"
+    e = LibimePinyinEngine()
+    os.environ["PINYIN_LIBIME_USER_MODEL"] = str(um)
+    try:
+        e = LibimePinyinEngine()
+        e.load()
+        for _ in range(2):
+            w = LibimePinyinEngine()
+            w.load()
+            assert _pick_full(w, "tishici", "提示词")
+            assert w.learn(), "整段选中后 learn 必须生效"
+            assert um.exists(), "learn 后必须即时持久化"
+
+        fresh = LibimePinyinEngine()  # 全新实例=模拟重启
+        fresh.load()
+        assert fresh.convert("tishici", 5)[0] == "提示词"
+    finally:
+        os.environ.pop("PINYIN_LIBIME_USER_MODEL", None)
+
+
+def test_learn_requires_full_selection(tmp_path):
+    """未整段选中时 learn 不虚报(垫片返回 selected 态)。"""
+    um = tmp_path / "user.bigram"
+    os.environ["PINYIN_LIBIME_USER_MODEL"] = str(um)
+    try:
+        e = LibimePinyinEngine()
+        e.load()
+        assert e.ctx_start()
+        e.ctx_type("tishici")   # 只打字,未选词
+        assert e.learn() is False
+        assert not um.exists()
+    finally:
+        os.environ.pop("PINYIN_LIBIME_USER_MODEL", None)

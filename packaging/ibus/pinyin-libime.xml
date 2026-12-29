@@ -6,10 +6,10 @@
      字段格式参考 /usr/share/ibus/component/simple.xml。 -->
 <component>
     <name>org.pinyinlibime.IBus</name>
-    <description>Doubao Pinyin Input Component</description>
+    <description>Intelligent Pinyin (libime engine)</description>
     <exec>pinyin-libime-ime</exec>
     <!-- 打包阶段与 debian/changelog 对齐版本号 -->
-    <version>1.1.0</version>
+    <version>1.2.0</version>
     <author>wurong98</author>
     <license>MIT</license>
     <homepage>https://github.com/wurong98/pinyin-libime-for-linux</homepage>
@@ -22,7 +22,8 @@
             <author>wurong98</author>
             <layout>us</layout>
             <longname>智能拼音</longname>
-            <description>智能拼音 —— 本地词库 + 云整句转换</description>
+            <description>智能拼音 —— libime 整句引擎,纯本地运行</description>
+            <setup>pinyin-libime-setup</setup>
             <icon>pinyin-libime</icon>
             <symbol>拼</symbol>
         </engine>
