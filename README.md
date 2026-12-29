@@ -48,6 +48,8 @@ git clone --depth 1 --branch 1.0.11 https://github.com/fcitx/libime /tmp/libime
 整段选词上屏时自动把词句写进用户语言模型 bigram 历史(即时落盘
 `~/.local/state/pinyin-libime/user.bigram`)。词库里没有的新词(比如「触发词」)
 逐字选过一次,下次同样的拼音串就直接首选——无需手工补词。
+首选不是终身制:按使用计数与新旧衰减排序,其他候选后来连续选中就会顶替,
+再连选又能夺回——谁用得多、用得近,谁排前面。
 
 ## ⚙️ 首选项
 

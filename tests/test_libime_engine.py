@@ -254,3 +254,42 @@ def test_learn_requires_full_selection(tmp_path):
         assert not um.exists()
     finally:
         os.environ.pop("PINYIN_LIBIME_USER_MODEL", None)
+
+
+def test_learn_displacement_by_repeated_selection(tmp_path):
+    """首选不是终身制:后来者连续选中即顶替,再连选可夺回(计数+衰减语义)。"""
+    um = tmp_path / "user.bigram"
+    os.environ["PINYIN_LIBIME_USER_MODEL"] = str(um)
+    try:
+        w = LibimePinyinEngine()
+        w.load()
+        assert _pick_full(w, "tishici", "提示词") and w.learn() and w.save_user_model()
+        first = _fresh_convert(um, "tishici")
+        assert first[0] == "提示词"
+
+        # 提示此 连续选中两次 → 顶替
+        w = LibimePinyinEngine()
+        w.load()
+        for _ in range(2):
+            assert _pick_full(w, "tishici", "提示此") and w.learn()
+        w.save_user_model()
+        second = _fresh_convert(um, "tishici")
+        assert second[0] == "提示此", f"连续选中应顶替首选: {second}"
+
+        # 提示词 再连选两次 → 夺回
+        w = LibimePinyinEngine()
+        w.load()
+        for _ in range(2):
+            assert _pick_full(w, "tishici", "提示词") and w.learn()
+        w.save_user_model()
+        third = _fresh_convert(um, "tishici")
+        assert third[0] == "提示词", f"再连选应夺回首选: {third}"
+    finally:
+        os.environ.pop("PINYIN_LIBIME_USER_MODEL", None)
+
+
+def _fresh_convert(um, pinyin):
+    """全新实例(模拟重启)读盘后的候选首位序列"""
+    e = LibimePinyinEngine()
+    e.load()
+    return e.convert(pinyin, 5)

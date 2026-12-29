@@ -68,9 +68,12 @@ Ubuntu 25.10+ 按 README 标准流程即可,本文只记 jammy 差异与已踩�
   **即时持久化**到 `~/.local/state/pinyin-libime/user.bigram`(KB 级),
   启动时 `lbi_user_model_load` 载回。fcitx5 同款 substrate(libime 原生)。
 - 效果:词库里没有的词(如「触发词」)逐字选一次后,同拼音串下次直接首选;
-  无需词库条目——句路径(触发+词)被历史加分后胜出。
+  无需词库条目——句路径(触发+词)被历史加分后胜出。**首选非终身制**:
+  UserLanguageModel 按使用计数(大池衰减)排序,其他候选连续选中即顶替
+  (实测 提示词×1 → 提示此×2 顶替 → 提示词×2 夺回),
+  语义回归见 test_learn_displacement_by_repeated_selection。
 - 测试:`tests/test_libime_engine.py::test_learn_promotes_user_word`(跨实例)、
-  `test_learn_requires_full_selection`。
+  `test_learn_requires_full_selection`、`test_learn_displacement_by_repeated_selection`。
 
 ## 标点表
 
