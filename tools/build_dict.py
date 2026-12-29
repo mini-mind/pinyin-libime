@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the offline pinyin dictionary tables for doubao_input.ime.
+"""Build the offline pinyin dictionary tables for pinyin_libime.ime.
 
 Data sources (cloned to /tmp/pinyin-sources/, outside the repo)
 ---------------------------------------------------------------
@@ -19,7 +19,7 @@ Data sources (cloned to /tmp/pinyin-sources/, outside the repo)
    ``large_pinyin.txt`` ultimately derive from CC-CEDICT (CC-BY-SA 4.0
    upstream) via the mozillazg repo's own merge pipeline; the repo
    distributes the merged result under MIT and we keep attribution in
-   ``src/doubao_input/ime/data/DATA-LICENSES.md``.
+   ``src/pinyin_libime/ime/data/DATA-LICENSES.md``.
 
 3. fxsjy/jieba -- word frequencies
    (jieba/dict.txt, format ``<word> <freq> <pos>``; used read-only, no code)
@@ -35,7 +35,7 @@ Data sources (cloned to /tmp/pinyin-sources/, outside the repo)
 No non-permissive source is used, so no license-fallback ("word pinyin
 degrades to per-character readings") is needed.
 
-Outputs (all into ``src/doubao_input/ime/data/``)
+Outputs (all into ``src/pinyin_libime/ime/data/``)
 -------------------------------------------------
 - ``dict_char.tsv.gz``: ``<syllable>\t<hanzi>\t<freq>`` grouped by syllable
   (alphabetical), frequency-descending within a syllable.  Polyphonic chars
@@ -67,7 +67,7 @@ import unicodedata
 from pathlib import Path
 
 DEFAULT_SRC = Path("/tmp/pinyin-sources")
-DEFAULT_OUT = Path(__file__).resolve().parents[1] / "src" / "doubao_input" / "ime" / "data"
+DEFAULT_OUT = Path(__file__).resolve().parents[1] / "src" / "pinyin_libime" / "ime" / "data"
 
 MAX_GZIP_BYTES = 3 * 1024 * 1024   # gzip budget, char + word tables combined
 MAX_RAW_BYTES = 15 * 1024 * 1024   # uncompressed budget, combined

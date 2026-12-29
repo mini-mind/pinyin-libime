@@ -14,7 +14,7 @@ sys.path.insert(0, str(REPO / "src"))
 
 pytest.importorskip("ctypes")
 
-SHIM = REPO / "src" / "doubao_input" / "ime" / "libime_shim.so"
+SHIM = REPO / "src" / "pinyin_libime" / "ime" / "libime_shim.so"
 DICT = Path("/usr/share/libime/sc.dict")
 LM = Path("/usr/lib/x86_64-linux-gnu/libime/zh_CN.lm")
 
@@ -24,9 +24,9 @@ pytestmark = pytest.mark.skipif(
 )
 
 # 测试基线只看系统词库:屏蔽机器本地的扩展词库目录(确定性)
-os.environ["DOUBAO_IME_EXTRA_DICT_DIR"] = "/nonexistent-dicts"
+os.environ["PINYIN_LIBIME_EXTRA_DICT_DIR"] = "/nonexistent-dicts"
 
-from doubao_input.ime.libime_engine import LibimePinyinEngine  # noqa: E402
+from pinyin_libime.ime.libime_engine import LibimePinyinEngine  # noqa: E402
 
 
 @pytest.fixture(scope="module")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""下载/更新用户扩展词库到 ~/.local/share/doubao-input/dicts/。
+"""下载/更新用户扩展词库到 ~/.local/share/pinyin-libime/dicts/。
 
 词源:felixonmars/fcitx5-pinyin-zhwiki 的最新 release(月更):
   zhwiki(维基百科词条)、zhwiktionary(维基词典,成语/习语)、
@@ -24,7 +24,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
-DICT_DIR = Path.home() / ".local/share/doubao-input/dicts"
+DICT_DIR = Path.home() / ".local/share/pinyin-libime/dicts"
 
 ZH_API = "https://api.github.com/repos/felixonmars/fcitx5-pinyin-zhwiki/releases/latest"
 ZH_LICENSE = "数据遵循维基媒体许可(CC-BY-SA),代码 Unlicense"
@@ -40,7 +40,8 @@ SOURCES = {
 
 # 覆盖探针:系统 sc.dict 缺失、但常规输入应当能出的词(部分含 zhwiki 特有条目)
 PROBE = ["各司其职", "各抒己见", "熟视无睹", "亡羊补牢", "开卷有益", "患难与共",
-         "水滴石穿", "百炼成钢", "举一反三", "实事求是", "循序渐进", "融会贯通"]
+         "水滴石穿", "百炼成钢", "举一反三", "实事求是", "循序渐进", "融会贯通",
+         "开箱即用", "温故知新", "对症下药", "脚踏实地"]
 
 
 def latest_asset_url(api: str, pattern: str) -> tuple[str, str, str]:
@@ -71,7 +72,7 @@ _REPO = Path(__file__).resolve().parents[1]
 # 剔除 hm/hng/len/lue/nue 等 DP 分词可用但编码器拒绝的音节)
 SYLLABLES = {
     ln.strip().lower()
-    for ln in (_REPO / "src/doubao_input/ime/data/syllables_strict.txt").read_text().splitlines()
+    for ln in (_REPO / "src/pinyin_libime/ime/data/syllables_strict.txt").read_text().splitlines()
     if ln.strip()
 }
 

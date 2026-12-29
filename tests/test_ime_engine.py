@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from doubao_input.ime import PinyinEngine
+from pinyin_libime.ime import PinyinEngine
 
 
 @pytest.fixture(scope="module")

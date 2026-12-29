@@ -1,15 +1,15 @@
-"""入口:`python -m doubao_input` = IBus 拼音引擎(通常由 ibus-daemon 拉起)。
+"""入口:`python -m pinyin_libime` = IBus 拼音引擎(通常由 ibus-daemon 拉起)。
 
 独立入口:
-    doubao-input-ime   — 同上(IBus 组件 exec)
-    doubao-input-login — 打开豆包登录窗,凭证存盘后退出(云整句用)
+    pinyin-libime-ime   — 同上(IBus 组件 exec)
+    pinyin-libime-login — 打开豆包登录窗,凭证存盘后退出(云整句用)
 """
 from __future__ import annotations
 
 import logging
 import sys
 
-from doubao_input.ibus.main import main as _engine_main
+from pinyin_libime.ibus.main import main as _engine_main
 
 
 def main() -> int:

@@ -1,5 +1,5 @@
 #!/bin/bash
-# 编译 libime C-ABI 垫片 → src/doubao_input/ime/libime_shim.so
+# 编译 libime C-ABI 垫片 → src/pinyin_libime/ime/libime_shim.so
 # 依赖: g++, libimepinyin0/libimecore0 (>=1.1.14, apt), libfcitx5utils-dev,
 #       libfcitx5core-dev, 以及 libime 1.1.14 源码头文件 (LIBIME_SRC)。
 # 用法: LIBIME_SRC=/path/to/libime tools/build_libime_shim.sh
@@ -78,7 +78,7 @@ fi
 echo ">>> 编译 libime_shim.so (LIBIME_SRC=$LIBIME_SRC)"
 g++ -shared -fPIC -O2 -std=c++20 \
     -I"$LIBIME_SRC/src" -I"$EXPORT_INC" $FCITX5_INC $BOOST_INC $CORRECTION_DEF \
-    src/doubao_input/ime/libime_shim.cpp \
-    -o src/doubao_input/ime/libime_shim.so \
+    src/pinyin_libime/ime/libime_shim.cpp \
+    -o src/pinyin_libime/ime/libime_shim.so \
     $IME_LIBS -lFcitx5Utils
-echo ">>> 完成: src/doubao_input/ime/libime_shim.so"
+echo ">>> 完成: src/pinyin_libime/ime/libime_shim.so"

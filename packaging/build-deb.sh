@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the doubao-input .deb package.
+# Build the pinyin-libime .deb package.
 #
 # Requires (on the build host):
 #   sudo apt install build-essential debhelper dh-python \
@@ -7,7 +7,7 @@
 #        python3-websockets python3-sounddevice python3-evdev
 #
 # Usage:
-#   ./packaging/build-deb.sh           # builds ../doubao-input_1.0.0-1_all.deb
+#   ./packaging/build-deb.sh           # builds ../pinyin-libime_1.0.0-1_all.deb
 #   ./packaging/build-deb.sh --install # also installs it locally
 set -e
 
@@ -35,8 +35,8 @@ else
     # dpkg-buildpackage wants the source tree to have a parent dir
     # matching the package name; build out-of-tree.
     TMP=$(mktemp -d)
-    cp -a "$ROOT/." "$TMP/doubao-input/"
-    cd "$TMP/doubao-input"
+    cp -a "$ROOT/." "$TMP/pinyin-libime/"
+    cd "$TMP/pinyin-libime"
     dpkg-buildpackage -us -uc -b
     cp -a "$TMP"/*.deb "$ROOT/" 2>/dev/null || true
     cd "$ROOT"
@@ -46,7 +46,7 @@ fi
 echo ">>> Done. Look for *_all.deb in the current dir."
 
 if [ "${1:-}" = "--install" ]; then
-    DEB=$(ls doubao-input_*.deb | head -1)
+    DEB=$(ls pinyin-libime_*.deb | head -1)
     echo ">>> Installing $DEB ..."
     sudo apt install "./$DEB"
 fi

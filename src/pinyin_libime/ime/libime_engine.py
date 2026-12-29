@@ -70,7 +70,7 @@ class LibimePinyinEngine:
     def load(self) -> None:
         """加载垫片与数据;任何缺失都会抛异常(调用方负责回退)。"""
         shim = self._shim_path or _first_existing(
-            [str(p) for p in _SHIM_CANDIDATES], "DOUBAO_IME_SHIM"
+            [str(p) for p in _SHIM_CANDIDATES], "PINYIN_LIBIME_SHIM"
         )
         if not shim:
             raise FileNotFoundError(
@@ -78,7 +78,7 @@ class LibimePinyinEngine:
             )
 
         dict_path = self._dict_path or _first_existing(
-            _DICT_CANDIDATES, "DOUBAO_IME_PINYIN_DICT"
+            _DICT_CANDIDATES, "PINYIN_LIBIME_PINYIN_DICT"
         )
         if not dict_path:
             found = glob.glob("/usr/share/**/dict.converted", recursive=True)
@@ -86,7 +86,7 @@ class LibimePinyinEngine:
         if not dict_path:
             raise FileNotFoundError("未找到 libime 系统拼音词库 (dict)")
         lm_path = self._lm_path or _first_existing(
-            _LM_CANDIDATES, "DOUBAO_IME_LM"
+            _LM_CANDIDATES, "PINYIN_LIBIME_LM"
         )
         if not lm_path:
             found = glob.glob("/usr/share/**/*.langmodel", recursive=True)
@@ -119,14 +119,14 @@ class LibimePinyinEngine:
         self._lm_path = lm_path
         self._ctx = None
         self._loaded = True
-        # 拼写纠正(内置 Qwerty 相邻键档案),DOUBAO_IME_NO_CORRECTION=1 关闭
-        if not os.environ.get("DOUBAO_IME_NO_CORRECTION"):
+        # 拼写纠正(内置 Qwerty 相邻键档案),PINYIN_LIBIME_NO_CORRECTION=1 关闭
+        if not os.environ.get("PINYIN_LIBIME_NO_CORRECTION"):
             lib.lbi_set_correction.argtypes = [ctypes.c_void_p, ctypes.c_int]
             lib.lbi_set_correction.restype = ctypes.c_int
             lib.lbi_set_correction(self._im, 1)
             logger.info("libime 拼写纠正已启用 (Qwerty)")
-        # 用户扩展词库:单文件 DOUBAO_IME_EXTRA_DICT + 词库目录
-        # (默认 ~/.local/share/doubao-input/dicts)。合并为一个文件走单槽加载
+        # 用户扩展词库:单文件 PINYIN_LIBIME_EXTRA_DICT + 词库目录
+        # (默认 ~/.local/share/pinyin-libime/dicts)。合并为一个文件走单槽加载
         # ——多槽位同时挂载在 libime 1.0.11 上有候选相互干扰的问题。
         self.reload_extra_dicts()
         self._setup_ctx_bindings()
@@ -136,12 +136,12 @@ class LibimePinyinEngine:
 
     def _extra_dict_files(self) -> list[Path]:
         files: list[Path] = []
-        extra = os.environ.get("DOUBAO_IME_EXTRA_DICT")
+        extra = os.environ.get("PINYIN_LIBIME_EXTRA_DICT")
         if extra and Path(extra).exists():
             files.append(Path(extra))
         extra_dir = os.environ.get(
-            "DOUBAO_IME_EXTRA_DICT_DIR",
-            str(Path.home() / ".local/share/doubao-input/dicts"),
+            "PINYIN_LIBIME_EXTRA_DICT_DIR",
+            str(Path.home() / ".local/share/pinyin-libime/dicts"),
         )
         extra_dir_path = Path(extra_dir)
         if extra_dir_path.is_dir():

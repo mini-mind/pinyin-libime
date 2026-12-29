@@ -1,33 +1,29 @@
 """IBus 引擎本体:逐键拦截 + preedit + 候选窗 + 上屏。
 
-职责边界(WP2,冻结规格):
-  - 只做 IBus 引擎外壳:按键分类、组串管理、候选表、commit、云整句注入点
-  - 拼音转换引擎由并行工作包提供(doubao_input.ime.engine.PinyinEngine),
-    惰性导入、存在即用、不存在用内置 stub(原样回显),互不阻塞
-  - 云整句 provider 通过 self._cloud_provider 注入(集成阶段连线):
-      provider(pinyin: str, callback: Callable[[str | None], None]) -> None
-      provider 立即返回,结果(整句汉字或 None)由 provider 用 GLib.idle_add
-      在 GTK 主线程回调;若回调时组串未变,把云整句插到候选表首位
-      (显示文本加「云」前缀,上屏必须是无前缀的纯汉字)
+职责边界:
+  - 只做 IBus 引擎外壳:按键分类、组串管理、候选表、commit、词库自动更新调度
+  - 拼音转换引擎分层装配:pinyin_libime.ime.libime_engine(LibimePinyinEngine)
+    → 纯 Python 词库引擎(PinyinEngine)→ stub(原样回显),
+    惰性导入、逐层降级,任何一层缺失都不影响其他层
 
 行为规格:
   - 字母 a-z 与 `'` 进组串;状态化垫片可用时 preedit 显示「已选汉字+剩余拼音」,
     数字选前缀词后剩余拼音继续组串(逐字选词),否则整句直出(无状态退化);
     数字 1-9 选当前页候选;Space 上屏首选 / Enter 上屏原始拼音;
-    Backspace 删末字符;Esc 清空;Page_Up/Page_Down 翻页(仅候选表可见时);
-    中文标点(,。;:?!()<>)自动上屏当前候选并追加全角标点,数字后放行半角;
-    Ctrl/Alt/Super 一律放行;开头不能是 `'`。
-  - 组串 ≥6 字符且 ≥2 音节时,600ms GLib 防抖后调云 provider(存在才调)。
+    Backspace 删末字符;Esc 清空。
+  - 候选窗可见时 `,`/`.` 翻页;候选窗不可见时按标点逻辑处理:
+    组串中先上屏当前候选再追加全角标点,非组串直接输出全角标点,
+    数字后半角放行(如 3.14);其余中文标点(;:?!()<>)恒走标点逻辑。
+    Page_Up/Page_Down 恒为翻页。Ctrl/Alt/Super 一律放行;开头不能是 `'`。
   - commit 后调 engine.handle_commit(pinyin, hanzi)(契约接口,stub 是 no-op)。
 
-日志:全程 logging.INFO(组串变化、commit、云回调);所有入口都有异常兜底,
+日志:全程 logging.INFO(组串变化、commit);所有入口都有异常兜底,
 引擎进程崩溃会被 ibus-daemon 记住,这里务必稳。
 """
 from __future__ import annotations
 
 import logging
 import os
-import re
 import sys
 import time
 from pathlib import Path
@@ -39,32 +35,28 @@ from gi.repository import IBus, GLib  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
-# ----- 组件 / 引擎标识(与 packaging/ibus/doubao-input.xml 保持一致) -----
-COMPONENT_NAME = "com.doubao.Input.IBus"
+# ----- 组件 / 引擎标识(与 packaging/ibus/pinyin-libime.xml 保持一致) -----
+COMPONENT_NAME = "org.pinyinlibime.IBus"
 COMPONENT_DESCRIPTION = "Intelligent Pinyin (libime engine)"
 COMPONENT_VERSION = "1.1.0"
-ENGINE_NAME = "doubao-pinyin"
+ENGINE_NAME = "pinyin-libime"
 ENGINE_LONGNAME = "智能拼音"
-ENGINE_DESCRIPTION = "智能拼音 —— libime 整句引擎 + 豆包云整句转换"
+ENGINE_DESCRIPTION = "智能拼音 —— libime 整句引擎,纯本地运行"
 ENGINE_LANGUAGE = "zh"
 ENGINE_LICENSE = "MIT"
-ENGINE_AUTHOR = "wurong98"
-ENGINE_HOMEPAGE = "https://github.com/wurong98/doubao-input-for-linux"
+ENGINE_AUTHOR = "mini-mind"
+ENGINE_HOMEPAGE = "https://github.com/mini-mind/pinyin-libime"
 ENGINE_LAYOUT = "us"
 ENGINE_SYMBOL = "拼"
-ENGINE_ICON = "doubao-input"  # 打包态: hicolor 主题图标名(配合 debian/install)
+ENGINE_ICON = "pinyin-libime"  # 打包态: hicolor 主题图标名(配合 debian/install)
 
 # ----- 行为参数 -----
-PAGE_SIZE = 9            # 候选窗每页数量,labels 1..9
-CLOUD_MIN_LEN = 6        # 组串至少这么长才触发云转换
-CLOUD_MIN_SYLLABLES = 2  # 且至少这么多个音节
-CLOUD_DEBOUNCE_MS = 600  # 云转换防抖
+PAGE_SIZE = 9  # 候选窗每页数量,labels 1..9
 
-# 中文标点映射(IBus keyval → 全角)。组串中先上屏当前候选再追加;
-# 数字后半角放行(如 3.14);英文模式不经过这里。
+# 中文标点映射(IBus keyval → 全角)。候选窗不可见时:组串中先上屏当前候选
+# 再追加;数字后半角放行(如 3.14);英文模式不经过这里。
+# 逗号/句号在候选窗可见时优先翻页(见 _match_key)。
 _PUNCT_MAP = {
-    IBus.KEY_comma: "，",
-    IBus.KEY_period: "。",
     IBus.KEY_semicolon: "；",
     IBus.KEY_colon: "：",
     IBus.KEY_question: "？",
@@ -74,23 +66,20 @@ _PUNCT_MAP = {
     IBus.KEY_less: "《",
     IBus.KEY_greater: "》",
 }
+_PUNCT_PAGE_KEYS = {IBus.KEY_comma: "，", IBus.KEY_period: "。"}
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-
-# 近似音节统计:连续元音串算一个音节(nihao→i/ao 2 个,wo'ai→o/ai 2 个)。
-# 只用来当云转换的触发门槛,不追求语言学精确。
-_VOWEL_RUN = re.compile(r"[aeiouv]+")
 
 
 def _icon_path() -> str:
     """解析引擎图标:已安装的 hicolor 图标优先,dev 环境回退仓库内 logo。"""
     try:
         hicolor = sorted(
-            Path("/usr/share/icons/hicolor/128x128/apps").glob("doubao-input*.png")
+            Path("/usr/share/icons/hicolor/128x128/apps").glob("pinyin-libime*.png")
         )
         if hicolor:
             return str(hicolor[0])
-        logo = _REPO_ROOT / "src" / "doubao_input" / "resources" / "logo-128.png"
+        logo = _REPO_ROOT / "src" / "pinyin_libime" / "resources" / "logo-128.png"
         if logo.is_file():
             return str(logo)
     except Exception:
@@ -121,7 +110,7 @@ def _make_engine():
     引擎进程崩了会被 ibus-daemon 记住,这里宁可降级也不能崩。
     """
     try:
-        from doubao_input.ime.libime_engine import LibimePinyinEngine
+        from pinyin_libime.ime.libime_engine import LibimePinyinEngine
 
         e = LibimePinyinEngine()
         e.load()
@@ -130,10 +119,10 @@ def _make_engine():
     except Exception as exc:
         logger.warning("libime 引擎不可用(%s),尝试 WP1 词库引擎", exc)
     try:
-        from doubao_input.ime.engine import PinyinEngine
+        from pinyin_libime.ime.engine import PinyinEngine
 
         e = PinyinEngine()
-        logger.info("本地拼音引擎: doubao_input.ime.engine.PinyinEngine")
+        logger.info("本地拼音引擎: pinyin_libime.ime.engine.PinyinEngine")
         e.load()
         return e
     except Exception:
@@ -155,7 +144,7 @@ def _get_pinyin_engine():
 
 
 # ---------------------------------------------------------------------------
-# 用户扩展词库每日自动更新(引擎进程内置;DOUBAO_IME_AUTO_UPDATE=0 关闭)
+# 用户扩展词库每日自动更新(引擎进程内置;PINYIN_LIBIME_AUTO_UPDATE=0 关闭)
 #
 # 启动 10 分钟后首次检查,之后每小时检查一次;距上次成功 ≥24h 才真正执行
 # tools/update_dicts.py(子进程,输出追加到 update.log)。成功后热重载
@@ -167,7 +156,7 @@ AUTO_UPDATE_FIRST_DELAY_SEC = 600      # 引擎启动后首次检查的延迟
 AUTO_UPDATE_RECHECK_SEC = 3600         # 未到期时的复查间隔
 _STATE_DIR = Path(
     os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))
-) / "doubao-input"
+) / "pinyin-libime"
 UPDATE_STAMP = _STATE_DIR / "last-dict-update"
 UPDATE_LOG = _STATE_DIR / "update.log"
 _auto_update_scheduled = False
@@ -176,7 +165,7 @@ _auto_update_scheduled = False
 def _schedule_auto_update() -> None:
     """进程级调度入口(main() 调用一次)。"""
     global _auto_update_scheduled
-    if _auto_update_scheduled or os.environ.get("DOUBAO_IME_AUTO_UPDATE") == "0":
+    if _auto_update_scheduled or os.environ.get("PINYIN_LIBIME_AUTO_UPDATE") == "0":
         return
     _auto_update_scheduled = True
     GLib.timeout_add_seconds(AUTO_UPDATE_FIRST_DELAY_SEC, _auto_update_tick)
@@ -230,8 +219,8 @@ def _on_update_exit(pid: int, status: int) -> None:
         logger.exception("词库自动更新收尾异常(静默忽略)")
 
 
-class DoubaoPinyinEngine(IBus.Engine):
-    """豆包拼音 IBus 引擎实例(每个输入上下文一个,由 create-engine 拉起)。"""
+class PinyinLibimeEngine(IBus.Engine):
+    """智能拼音 IBus 引擎实例(每个输入上下文一个,由 create-engine 拉起)。"""
 
     def __init__(self, connection, object_path: str) -> None:
         # 镜像 C 的 ibus_engine_new():engine-name / object-path / connection
@@ -244,14 +233,6 @@ class DoubaoPinyinEngine(IBus.Engine):
         self._candidates: list[tuple[str, str]] = []  # (显示文本, 上屏文本)
         self._table = None                            # IBus.LookupTable
         self._table_shown: bool = False
-        # 云整句注入点(集成阶段连线):provider(pinyin, callback) 立即返回,
-        # 结果经 GLib.idle_add 回调 callback(hanzi_or_None)。
-        self._cloud_provider = None
-        self._cloud_request_pinyin: str = ""  # 在途请求对应的组串
-        self._cloud_done_pinyin: str = ""     # 已收到结果(含空结果)的组串,防重复请求
-        self._cloud_text: str = ""            # 当前组串对应的云整句
-        self._cloud_pinyin: str = ""
-        self._cloud_timeout_id = None
         self._props_registered: bool = False
         self._chinese = True   # 中英模式(True=中文,Shift 单击切换)
         self._shift_down = False
@@ -259,7 +240,6 @@ class DoubaoPinyinEngine(IBus.Engine):
         self._ctx_mode = False      # 状态化组串(逐字选词)是否可用
         self._after_digit = False   # 数字后半角标点放行(如 3.14)
         self._punct_consumed = False
-        self._rest = ""             # 当前未选拼音(云转换查询键)
         self._pinyin_engine = _get_pinyin_engine()
         self._prop = IBus.Property.new(
             key="mode",
@@ -398,7 +378,7 @@ class DoubaoPinyinEngine(IBus.Engine):
             return "page_up", ""
         if keyval in (IBus.KEY_Page_Down, getattr(IBus, "KEY_KP_Page_Down", 0xff9b)):
             return "page_down", ""
-        punct = _PUNCT_MAP.get(keyval)
+        punct = _PUNCT_MAP.get(keyval) or _PUNCT_PAGE_KEYS.get(keyval)
         if punct:
             return "punct", punct
         return "PASS", ""
@@ -507,6 +487,17 @@ class DoubaoPinyinEngine(IBus.Engine):
             return True
 
         if action == "punct":
+            if self._table_shown and self._table is not None \
+                    and ch in _PUNCT_PAGE_KEYS.values():
+                # 候选窗可见:逗号/句号优先翻页(用户习惯),标点退居其次
+                if ch == "，":
+                    self._table.page_up()
+                else:
+                    self._table.page_down()
+                logger.info("标点键翻页: %r", ch)
+                self.update_lookup_table(self._table, True)
+                self._punct_consumed = True
+                return True
             if self._pinyin:
                 # 组串中:先上屏当前最佳(已选+剩余首选),再追加全角标点
                 if self._ctx_mode:
@@ -584,17 +575,10 @@ class DoubaoPinyinEngine(IBus.Engine):
     # ---- composition refresh ----
 
     def _refresh(self) -> None:
-        """组串变化后的统一刷新:preedit + 本地候选 + 云防抖。"""
+        """组串变化后的统一刷新:preedit + 本地候选。"""
         if not self._pinyin:
             self._reset()
             return
-        rest = self._pinyin
-        if self._ctx_mode:
-            try:
-                rest = self._pinyin_engine.ctx_rest_pinyin() or self._pinyin
-            except Exception:
-                self._ctx_stop()
-        self._rest = rest
         preedit = self._pinyin
         if self._ctx_mode:
             try:
@@ -603,7 +587,6 @@ class DoubaoPinyinEngine(IBus.Engine):
                 pass
         self._update_preedit(preedit)
         self._rebuild_candidates()
-        self._arm_cloud()
 
     def _update_preedit(self, text: str) -> None:
         text_obj = IBus.Text.new_from_string(text)
@@ -624,7 +607,7 @@ class DoubaoPinyinEngine(IBus.Engine):
         except Exception:
             logger.exception("本地 convert 异常(忽略,继续空候选)")
             local = []
-        logger.info("rebuild: py=%r rest=%r local=%d", py, self._rest, len(local))
+        logger.info("rebuild: py=%r local=%d", py, len(local))
         seen: set[str] = set()
         for item in local:
             text = str(item)
@@ -632,9 +615,6 @@ class DoubaoPinyinEngine(IBus.Engine):
                 continue
             seen.add(text)
             cands.append((text, text))
-        # 云整句(且仍对应当前剩余拼音)插在首位,显示加「云」前缀,上屏用纯汉字
-        if self._cloud_text and self._cloud_pinyin == self._rest:
-            cands.insert(0, ("云 " + self._cloud_text, self._cloud_text))
         self._candidates = cands  # ← 状态里必须存,数字选词/Space首选都读它
 
         table = IBus.LookupTable.new(PAGE_SIZE, 0, True, False)
@@ -669,18 +649,7 @@ class DoubaoPinyinEngine(IBus.Engine):
         self._table = None
         self._table_shown = False
         self._after_digit = False
-        self._rest = ""
         self._ctx_stop()
-        self._cloud_text = ""
-        self._cloud_pinyin = ""
-        self._cloud_request_pinyin = ""
-        self._cloud_done_pinyin = ""
-        if self._cloud_timeout_id is not None:
-            try:
-                GLib.source_remove(self._cloud_timeout_id)
-            except Exception:
-                pass
-            self._cloud_timeout_id = None
         try:
             self.hide_preedit_text()
         except Exception:
@@ -689,54 +658,3 @@ class DoubaoPinyinEngine(IBus.Engine):
             self.hide_lookup_table()
         except Exception:
             pass
-
-    # ---- cloud sentence (provider injection point) ----
-
-    def _arm_cloud(self) -> None:
-        """组串更新后:满足长度/音节门槛则(重)排 600ms 防抖云转换。"""
-        if self._cloud_timeout_id is not None:
-            try:
-                GLib.source_remove(self._cloud_timeout_id)
-            except Exception:
-                pass
-            self._cloud_timeout_id = None
-        if self._cloud_provider is None:
-            return
-        py = self._rest
-        if not py or self._cloud_done_pinyin == py:
-            return  # 本组串已请求过(含空结果),不重复请求
-        if len(py) < CLOUD_MIN_LEN or len(_VOWEL_RUN.findall(py)) < CLOUD_MIN_SYLLABLES:
-            return
-        self._cloud_timeout_id = GLib.timeout_add(CLOUD_DEBOUNCE_MS, self._fire_cloud)
-
-    def _fire_cloud(self) -> bool:
-        self._cloud_timeout_id = None
-        py = self._rest
-        if self._cloud_provider is None or not py:
-            return False
-        logger.info("云转换: 请求 pinyin=%r", py)
-        self._cloud_request_pinyin = py
-        try:
-            self._cloud_provider(py, self._on_cloud_result)
-        except Exception:
-            logger.exception("云 provider 调用异常(忽略)")
-        return False  # 单次防抖,不重复
-
-    def _on_cloud_result(self, hanzi) -> None:
-        """provider 约定:结果已由 GLib.idle_add 派回 GTK 主线程。"""
-        try:
-            py = self._cloud_request_pinyin
-            if py and py == self._rest:
-                self._cloud_done_pinyin = py  # 本组串不再重复请求
-            if not hanzi:
-                logger.info("云转换: 无结果 pinyin=%r", py)
-                return
-            if py != self._rest:
-                logger.info("云转换: 组串已变化,丢弃 pinyin=%r(当前 %r)", py, self._rest)
-                return
-            self._cloud_text = str(hanzi)
-            self._cloud_pinyin = py
-            logger.info("云转换: 整句到达 pinyin=%r hanzi=%r", py, hanzi)
-            self._refresh()  # 重建候选,云句插入首位
-        except Exception:
-            logger.exception("云回调处理异常(忽略)")

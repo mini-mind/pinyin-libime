@@ -1,4 +1,5 @@
 # 用户扩展词库:每行「汉字 拼音'拼音 [概率]」,音节用 ' 分隔。
 # 将 DOUBAO_IME_EXTRA_DICT 指向本文件即可生效(见 docs/deploy-jammy.md)。
 # 系统词库(sc.dict)缺的词都可以往这里加,改完重启引擎进程生效。
-各司其职 ge'si'qi'zhi
+各司其职 ge'si'qi'zhi 3
+开箱即用 kai'xiang'ji'yong 3

@@ -6,14 +6,14 @@
 ## 1. 目标与范围
 
 GNOME/Wayland 下的拼音输入法:本地整句引擎(libime)+ 可选的豆包官方
-云整句转换。前身项目 doubao-input-for-linux(语音输入)不包含在本仓库。
+云整句转换。前身项目 pinyin-libime-for-linux(语音输入)不包含在本仓库。
 
 非目标:语音输入、语音离线模型、软键盘。
 
 ## 2. 架构
 
 ```
-ibus-daemon ─组件XML─► doubao-input-ime 进程
+ibus-daemon ─组件XML─► pinyin-libime-ime 进程
   └─ IBusEngine:逐键拦截(a-z/'/Space/1-9/Enter/Esc/Backspace/,.)
       ├─ 本地引擎(三选一,自动降级):
       │    1. LibimePinyinEngine — ctypes→C垫片→libime(fcitx5 内核)

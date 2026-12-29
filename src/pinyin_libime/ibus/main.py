@@ -7,8 +7,8 @@
 
 用法:
     dev:   dev/ibus-dev-launch.sh(PYTHONPATH=src 直接跑本文件)
-    打包:  exec 为 doubao-input-ime(后续打包做成 console script),
-           组件描述文件见 packaging/ibus/doubao-input.xml
+    打包:  exec 为 pinyin-libime-ime(后续打包做成 console script),
+           组件描述文件见 packaging/ibus/pinyin-libime.xml
 """
 from __future__ import annotations
 
@@ -21,11 +21,11 @@ import gi
 gi.require_version("IBus", "1.0")
 from gi.repository import IBus, GLib  # noqa: E402
 
-from doubao_input.ibus.engine import (  # noqa: E402
+from pinyin_libime.ibus.engine import (  # noqa: E402
     COMPONENT_DESCRIPTION,
     COMPONENT_NAME,
     COMPONENT_VERSION,
-    DoubaoPinyinEngine,
+    PinyinLibimeEngine,
     ENGINE_AUTHOR,
     ENGINE_DESCRIPTION,
     ENGINE_HOMEPAGE,
@@ -38,51 +38,21 @@ from doubao_input.ibus.engine import (  # noqa: E402
     _icon_path,
 )
 
-logger = logging.getLogger("doubao_input.ibus")
-
-
-def make_cloud_provider():
-    """豆包云整句 provider 工厂:复用语音链路的同一份登录凭证
-    (~/.config/doubao-input/asr_params.json,与 ASR 同源)。
-
-    返回 provider(pinyin, callback) 或 None:
-      - None 时引擎退化为纯本地候选,功能不受影响;
-      - convert_async 的 callback 经 GLib.idle_add 在主线程回调,
-        与 engine._cloud_provider 的约定一致;
-      - 每次引擎实例创建时重建(登录刷新凭证后,下个输入会话即生效)。
-    """
-    try:
-        from doubao_input.doubao.cloud_pinyin import CloudPinyinClient
-        from doubao_input.doubao.params_store import ParamsStore
-
-        params = ParamsStore.load()
-        if not params:
-            logger.info("无登录凭证,云整句转换停用(本地候选不受影响)")
-            return None
-        client = CloudPinyinClient(params)
-        logger.info("豆包云整句转换已启用")
-    except Exception:
-        logger.exception("云转换客户端初始化失败,退化为本地候选")
-        return None
-
-    def provider(pinyin: str, callback) -> None:
-        client.convert_async(pinyin, callback)
-
-    return provider
+logger = logging.getLogger("pinyin_libime.ibus")
 
 
 def build_component() -> IBus.Component:
-    """构造 IBus 组件描述(与 packaging/ibus/doubao-input.xml 同一来源的元数据)。"""
+    """构造 IBus 组件描述(与 packaging/ibus/pinyin-libime.xml 同一来源的元数据)。"""
     component = IBus.Component.new(
         name=COMPONENT_NAME,
         description=COMPONENT_DESCRIPTION,
         # 打包后的 console script;dev 期由 P7 生成指向 dev/ibus-dev-launch.sh 的 XML
-        command_line="doubao-input-ime",
+        command_line="pinyin-libime-ime",
         version=COMPONENT_VERSION,
         author=ENGINE_AUTHOR,
         license=ENGINE_LICENSE,
         homepage=ENGINE_HOMEPAGE,
-        textdomain="doubao-input",
+        textdomain="pinyin-libime",
     )
     # 注意:EngineDesc.new() 不收 symbol(1.5.34 实测),须用 override 构造器
     engine_desc = IBus.EngineDesc(
@@ -92,7 +62,7 @@ def build_component() -> IBus.Component:
         language=ENGINE_LANGUAGE,
         license=ENGINE_LICENSE,
         author=ENGINE_AUTHOR,
-        icon=_icon_path(),  # dev 解析仓库 logo,打包态回退主题图标名 doubao-input
+        icon=_icon_path(),  # dev 解析仓库 logo,打包态回退主题图标名 pinyin-libime
         layout=ENGINE_LAYOUT,
         symbol=ENGINE_SYMBOL,
     )
@@ -106,7 +76,7 @@ def main(argv=None) -> int:
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
     argv = list(sys.argv[1:] if argv is None else argv)
-    logger.info("豆包拼音 IBus 引擎启动 argv=%r", argv)
+    logger.info("智能拼音 IBus 引擎启动 argv=%r", argv)
 
     IBus.init()
     bus = IBus.Bus()
@@ -131,12 +101,10 @@ def main(argv=None) -> int:
         try:
             engine_counter[0] += 1
             object_path = "/org/freedesktop/IBus/Engine/%d" % engine_counter[0]
-            engine = DoubaoPinyinEngine(
+            engine = PinyinLibimeEngine(
                 connection=factory_.get_connection(),
                 object_path=object_path,
             )
-            # 云整句 provider:凭证在引擎实例创建时重读,登录后新会话即生效
-            engine._cloud_provider = make_cloud_provider()
             return engine
         except Exception:
             logger.exception("创建引擎实例失败")
@@ -151,8 +119,8 @@ def main(argv=None) -> int:
     ok = bus.request_name(component.get_name(), 0)
     logger.info("组件已注册:request_name(%s) → %r", component.get_name(), ok)
 
-    # 用户扩展词库每日自动更新(内置;DOUBAO_IME_AUTO_UPDATE=0 关闭)
-    from doubao_input.ibus.engine import _schedule_auto_update
+    # 用户扩展词库每日自动更新(内置;PINYIN_LIBIME_AUTO_UPDATE=0 关闭)
+    from pinyin_libime.ibus.engine import _schedule_auto_update
 
     _schedule_auto_update()
 
