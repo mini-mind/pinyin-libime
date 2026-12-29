@@ -128,6 +128,13 @@ class LibimePinyinEngine:
         # 用户扩展词库:单文件 DOUBAO_IME_EXTRA_DICT + 词库目录
         # (默认 ~/.local/share/doubao-input/dicts)。合并为一个文件走单槽加载
         # ——多槽位同时挂载在 libime 1.0.11 上有候选相互干扰的问题。
+        self.reload_extra_dicts()
+        self._setup_ctx_bindings()
+        logger.info(
+            "libime 引擎就绪: dict=%s lm=%s", dict_path, lm_path
+        )
+
+    def _extra_dict_files(self) -> list[Path]:
         files: list[Path] = []
         extra = os.environ.get("DOUBAO_IME_EXTRA_DICT")
         if extra and Path(extra).exists():
@@ -142,14 +149,23 @@ class LibimePinyinEngine:
                 p for p in extra_dir_path.glob("*")
                 if p.suffix.lower() in (".dict", ".txt")
                 and not p.name.startswith(".")
-                and p != extra_dir_path / ".merged.txt"
             )
-        if files:
-            try:
-                merged = self._merge_extra_dicts(files, extra_dir_path)
-                self.load_extra_dict(str(merged), idx=1)
-            except Exception as exc:
-                logger.warning("扩展词库合并/加载失败: %s", exc)
+        return files
+
+    def reload_extra_dicts(self) -> bool:
+        """重算合并并热重载扩展词库(槽位 1)。自动更新完成后调用,
+        无需重启引擎进程。返回是否加载。"""
+        self._ensure_loaded()
+        files = self._extra_dict_files()
+        if not files:
+            return False
+        try:
+            merged = self._merge_extra_dicts(files, files[-1].parent)
+            self.load_extra_dict(str(merged), idx=1)
+            return True
+        except Exception as exc:
+            logger.warning("扩展词库合并/加载失败: %s", exc)
+            return False
 
     @staticmethod
     def _merge_extra_dicts(files: list[Path], dest_dir: Path) -> Path:
@@ -180,10 +196,6 @@ class LibimePinyinEngine:
             "扩展词库合并:%d 个文件 → %d 词条 (%s)", len(files), len(order), dest
         )
         return dest
-        self._setup_ctx_bindings()
-        logger.info(
-            "libime 引擎就绪: dict=%s lm=%s", dict_path, lm_path
-        )
 
     def _setup_ctx_bindings(self) -> None:
         """状态化上下文接口的 ctypes 绑定;垫片过旧(无符号)则保持不可用。"""

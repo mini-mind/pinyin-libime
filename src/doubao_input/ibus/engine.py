@@ -26,7 +26,10 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
+import sys
+import time
 from pathlib import Path
 
 import gi
@@ -149,6 +152,82 @@ def _get_pinyin_engine():
     if _PYIN_ENGINE is None:
         _PYIN_ENGINE = _make_engine()
     return _PYIN_ENGINE
+
+
+# ---------------------------------------------------------------------------
+# 用户扩展词库每日自动更新(引擎进程内置;DOUBAO_IME_AUTO_UPDATE=0 关闭)
+#
+# 启动 10 分钟后首次检查,之后每小时检查一次;距上次成功 ≥24h 才真正执行
+# tools/update_dicts.py(子进程,输出追加到 update.log)。成功后热重载
+# 扩展词库(槽位 1 替换,无需重启引擎进程)。任何失败只写日志,不打扰输入。
+# ---------------------------------------------------------------------------
+
+AUTO_UPDATE_INTERVAL_SEC = 24 * 3600
+AUTO_UPDATE_FIRST_DELAY_SEC = 600      # 引擎启动后首次检查的延迟
+AUTO_UPDATE_RECHECK_SEC = 3600         # 未到期时的复查间隔
+_STATE_DIR = Path(
+    os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))
+) / "doubao-input"
+UPDATE_STAMP = _STATE_DIR / "last-dict-update"
+UPDATE_LOG = _STATE_DIR / "update.log"
+_auto_update_scheduled = False
+
+
+def _schedule_auto_update() -> None:
+    """进程级调度入口(main() 调用一次)。"""
+    global _auto_update_scheduled
+    if _auto_update_scheduled or os.environ.get("DOUBAO_IME_AUTO_UPDATE") == "0":
+        return
+    _auto_update_scheduled = True
+    GLib.timeout_add_seconds(AUTO_UPDATE_FIRST_DELAY_SEC, _auto_update_tick)
+
+
+def _auto_update_tick() -> bool:
+    try:
+        if not UPDATE_STAMP.exists() or (
+            time.time() - UPDATE_STAMP.stat().st_mtime >= AUTO_UPDATE_INTERVAL_SEC
+        ):
+            _run_auto_update()
+    except Exception:
+        logger.exception("词库自动更新调度异常(静默忽略)")
+    GLib.timeout_add_seconds(AUTO_UPDATE_RECHECK_SEC, _auto_update_tick)
+    return False  # 原 source 为一次性,复查由上面的新 timeout 接管
+
+
+def _run_auto_update() -> None:
+    tool = _REPO_ROOT / "tools" / "update_dicts.py"
+    if not tool.exists():
+        return
+    _STATE_DIR.mkdir(parents=True, exist_ok=True)
+    logf = open(UPDATE_LOG, "ab", buffering=0)
+    try:
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        os.write(logf.fileno(), f"\n---- 词库自动更新 {stamp} ----\n".encode())
+        proc = GLib.spawn_async(
+            [sys.executable, str(tool)],
+            cwd=str(_REPO_ROOT),
+            standard_output=logf.fileno(),
+            standard_error=logf.fileno(),
+            flags=GLib.SpawnFlags.DO_NOT_REAP_CHILD,
+        )
+        logger.info("词库自动更新开始(pid=%d)", proc.pid)
+        GLib.child_watch_add(GLib.PRIORITY_DEFAULT, proc.pid, _on_update_exit)
+    finally:
+        os.close(logf.fileno())  # 子进程持有 dup,父进程可关
+
+
+def _on_update_exit(pid: int, status: int) -> None:
+    try:
+        if status != 0:
+            logger.warning("词库自动更新失败 pid=%d status=%d(详见 %s)",
+                           pid, status, UPDATE_LOG)
+            return
+        UPDATE_STAMP.touch()
+        reload = getattr(_get_pinyin_engine(), "reload_extra_dicts", None)
+        reloaded = reload() if callable(reload) else False
+        logger.info("词库自动更新完成%s", ",扩展词库已热重载" if reloaded else "")
+    except Exception:
+        logger.exception("词库自动更新收尾异常(静默忽略)")
 
 
 class DoubaoPinyinEngine(IBus.Engine):

@@ -151,6 +151,11 @@ def main(argv=None) -> int:
     ok = bus.request_name(component.get_name(), 0)
     logger.info("组件已注册:request_name(%s) → %r", component.get_name(), ok)
 
+    # 用户扩展词库每日自动更新(内置;DOUBAO_IME_AUTO_UPDATE=0 关闭)
+    from doubao_input.ibus.engine import _schedule_auto_update
+
+    _schedule_auto_update()
+
     try:
         gi.require_version("Gtk", "4.0")
         from gi.repository import Gtk  # noqa: F401

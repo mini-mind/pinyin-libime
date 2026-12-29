@@ -61,7 +61,14 @@ Ubuntu 25.10+ 按 README 标准流程即可,本文只记 jammy 差异与已踩�
   .txt 与单文件 `DOUBAO_IME_EXTRA_DICT` **合并为单槽加载**——多槽位同时
   挂载在 libime 1.0.11 上有候选相互干扰,实测合并单槽无此问题。
 - 手工补词:`~/.local/share/doubao-input/extra.dict`(常用词给概率 3)。
-- 更新后重启引擎进程生效。
+- **内置每日自动更新**:引擎进程启动 10 分钟后首次检查、之后每小时复查,
+  距上次成功 ≥24h 才执行 `tools/update_dicts.py`,成功后**进程内热重载**
+  (无需重启引擎)。失败静默追加 `~/.local/state/doubao-input/update.log`;
+  `DOUBAO_IME_AUTO_UPDATE=0` 关闭。
+- 引擎日志:`~/.local/state/doubao-input/engine.log`(包装器持久化,
+  超 5MB 自动清空)。**排查打字异常先看这里**——daemon 拉起的引擎
+  stdio 直通 /dev/null,没有这层重定向崩溃将完全不可见。
+- 更新后热重载生效;若怀疑引擎进程本身异常,按上法清理后重启 ibus-daemon。
 
 ## 本机部署形态
 
