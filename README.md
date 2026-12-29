@@ -18,9 +18,11 @@
   剩余拼音继续组串,候选窗不断流;preedit 显示「已选汉字+剩余拼音」。
 - **中文标点** —— 组串中标点自动上屏当前候选并追加全角(`,。;:?!()<>`);
   数字后半角放行(如 `3.14`);PageUp/PageDown 翻页。
-- **用户扩展词库** —— `DOUBAO_IME_EXTRA_DICT` 指向文本词库
-  (每行「汉字 拼音'拼音 [概率]」)即可补系统词库缺词,见
-  `docs/examples/extra-dict.txt`。
+- **用户扩展词库** —— `DOUBAO_IME_EXTRA_DICT`(单文件)或词库目录
+  `~/.local/share/doubao-input/dicts/`(多个 .txt 自动合并)。文本格式
+  「汉字 拼音'拼音 [概率]」,见 `docs/examples/extra-dict.txt`。
+  `tools/update_dicts.py` 可从维基百科/维基词典/网络流行语词源
+  (fcitx5-pinyin-zhwiki,月更)下载并转换,持续吸纳新词。
 - **错位纠正** —— 内置 Qwerty 相邻键纠正档案(`nohao`→你好);需
   libime ≥ 1.1.8,旧运行库按能力位自动关闭。
 - **Shift 中英切换** —— 单击 Shift 切换;英文模式全键直通;面板显示当前模式。

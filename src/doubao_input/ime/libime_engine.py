@@ -125,15 +125,61 @@ class LibimePinyinEngine:
             lib.lbi_set_correction.restype = ctypes.c_int
             lib.lbi_set_correction(self._im, 1)
             logger.info("libime 拼写纠正已启用 (Qwerty)")
-        # 用户扩展词库(文本格式「汉字 拼音'拼音 [概率]」),DOUBAO_IME_EXTRA_DICT
+        # 用户扩展词库:单文件 DOUBAO_IME_EXTRA_DICT + 词库目录
+        # (默认 ~/.local/share/doubao-input/dicts)。合并为一个文件走单槽加载
+        # ——多槽位同时挂载在 libime 1.0.11 上有候选相互干扰的问题。
+        files: list[Path] = []
         extra = os.environ.get("DOUBAO_IME_EXTRA_DICT")
-        if extra and Path(extra).exists() and hasattr(lib, "lbi_load_extra_dict"):
-            lib.lbi_load_extra_dict.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
-            lib.lbi_load_extra_dict.restype = ctypes.c_int
-            if lib.lbi_load_extra_dict(self._im, extra.encode("utf-8")) == 0:
-                logger.info("扩展词库已加载: %s", extra)
-            else:
-                logger.warning("扩展词库加载失败: %s", extra)
+        if extra and Path(extra).exists():
+            files.append(Path(extra))
+        extra_dir = os.environ.get(
+            "DOUBAO_IME_EXTRA_DICT_DIR",
+            str(Path.home() / ".local/share/doubao-input/dicts"),
+        )
+        extra_dir_path = Path(extra_dir)
+        if extra_dir_path.is_dir():
+            files += sorted(
+                p for p in extra_dir_path.glob("*")
+                if p.suffix.lower() in (".dict", ".txt")
+                and not p.name.startswith(".")
+                and p != extra_dir_path / ".merged.txt"
+            )
+        if files:
+            try:
+                merged = self._merge_extra_dicts(files, extra_dir_path)
+                self.load_extra_dict(str(merged), idx=1)
+            except Exception as exc:
+                logger.warning("扩展词库合并/加载失败: %s", exc)
+
+    @staticmethod
+    def _merge_extra_dicts(files: list[Path], dest_dir: Path) -> Path:
+        """把多个词库文件合并成一个:同词同拼音保留最高概率。"""
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        merged: dict[tuple[str, str], float] = {}
+        order: dict[tuple[str, str], str] = {}
+        for f in files:
+            try:
+                for line in f.read_text(encoding="utf-8").splitlines():
+                    line = line.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    tokens = line.split()
+                    if len(tokens) < 2:
+                        continue
+                    key = (tokens[0], tokens[1])
+                    prob = float(tokens[2]) if len(tokens) > 2 else 0.0
+                    if key not in merged or prob > merged[key]:
+                        merged[key] = prob
+                        order[key] = line
+            except Exception as exc:
+                logger.warning("扩展词库读取失败 %s: %s", f, exc)
+        dest = dest_dir / ".merged.txt"
+        with open(dest, "w", encoding="utf-8") as fout:
+            fout.write("\n".join(order.values()) + "\n")
+        logger.info(
+            "扩展词库合并:%d 个文件 → %d 词条 (%s)", len(files), len(order), dest
+        )
+        return dest
         self._setup_ctx_bindings()
         logger.info(
             "libime 引擎就绪: dict=%s lm=%s", dict_path, lm_path
@@ -202,14 +248,24 @@ class LibimePinyinEngine:
     def handle_commit(self, pinyin: str, hanzi: str) -> None:
         """用户词频钩子;libime 用户词库持久化留待后续。"""
 
-    def load_extra_dict(self, path: str) -> None:
-        """加载用户扩展词库(文本格式「汉字 拼音'拼音 [概率]」)。"""
+    def load_extra_dict(self, path: str, idx: int = 1) -> None:
+        """加载用户扩展词库:文本(.txt,「汉字 拼音'拼音 [概率]」)或
+        libime 二进制(.dict,如社区 zhwiki 词库)。失败抛 RuntimeError。"""
         self._ensure_loaded()
-        fn = getattr(self._lib, "lbi_load_extra_dict", None)
+        fn = getattr(self._lib, "lbi_load_extra_dict_at", None) or getattr(
+            self._lib, "lbi_load_extra_dict", None
+        )
         if fn is None or self._im is None:
             raise RuntimeError("垫片无扩展词库接口")
-        if fn(self._im, str(path).encode("utf-8")) != 0:
+        if fn is getattr(self._lib, "lbi_load_extra_dict_at", None):
+            fn.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p]
+            ok = fn(self._im, int(idx), str(path).encode("utf-8")) == 0
+        else:
+            fn.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+            ok = fn(self._im, str(path).encode("utf-8")) == 0
+        if not ok:
             raise RuntimeError(f"扩展词库加载失败: {path}")
+        logger.info("扩展词库已加载[%d]: %s", idx, path)
 
     # ---- 状态化上下文(v2 逐字选词):垫片过旧时 ctx_start 返回 False ----
 

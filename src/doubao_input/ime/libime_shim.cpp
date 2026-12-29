@@ -302,12 +302,23 @@ int lbi_ctx_rest_pinyin(void* p, char* out, int cap) {
 
 // 用户扩展词库(文本格式「汉字 拼音'拼音 [概率]」),载入 1 号槽位
 int lbi_load_extra_dict(void* im, const char* file) {
-    if (!im || !file) {
+    return lbi_load_extra_dict_at(im, 1, file);
+}
+
+// 按槽位加载扩展词库:文本(.txt)或 libime 二进制(.dict,如社区 zhwiki 词库)。
+// idx 从 1 起;格式不对/版本不兼容抛异常,fail-closed 返回 -1。
+int lbi_load_extra_dict_at(void* im, int idx, const char* file) {
+    if (!im || !file || idx < 1) {
         return -1;
     }
     try {
+        const std::string path(file);
+        const auto format = path.size() >= 5 &&
+                                    path.compare(path.size() - 5, 5, ".dict") == 0
+                                ? PinyinDictFormat::Binary
+                                : PinyinDictFormat::Text;
         static_cast<PinyinIME*>(im)->dict()->load(
-            1, file, PinyinDictFormat::Text);
+            static_cast<size_t>(idx), file, format);
         return 0;
     } catch (...) {
         return -1;

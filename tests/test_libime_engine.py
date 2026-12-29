@@ -2,6 +2,7 @@
 
 垫片未编译或 apt 数据缺失时整体 skip(本地开发环境差异)。
 """
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -21,6 +22,9 @@ _need = SHIM.exists() and DICT.exists() and LM.exists()
 pytestmark = pytest.mark.skipif(
     not _need, reason="libime 垫片/数据未就绪(跳过,不影响 CI)"
 )
+
+# 测试基线只看系统词库:屏蔽机器本地的扩展词库目录(确定性)
+os.environ["DOUBAO_IME_EXTRA_DICT_DIR"] = "/nonexistent-dicts"
 
 from doubao_input.ime.libime_engine import LibimePinyinEngine  # noqa: E402
 

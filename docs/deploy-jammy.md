@@ -43,6 +43,26 @@ Ubuntu 25.10+ 按 README 标准流程即可,本文只记 jammy 差异与已踩�
 - **真机 xdotool 验证务必用独立命名窗口**(`gedit --new-window 独占文件` +
   `xdotool search --name 窗口名`),`--class` 搜索会抓到用户正在用的窗口。
 
+## 词库扩展与常规更新
+
+系统词库 sc.dict 由 OpenGram 网页语料词频转换而来,双字词强、成语覆盖有缺口
+(实测抽查 20 个常用成语缺 8 个,如 各司其职/亡羊补牢/水滴石穿)。
+
+- 更新工具:`uv run --no-project python tools/update_dicts.py [--source zhwiktionary] [--prob 2.5]`
+  - 词源:fcitx5-pinyin-zhwiki 的维基百科/维基词典/网络流行语(月更,
+    CC-BY-SA;代码 Unlicense)。取 .dict.yaml 文本版转换——其二进制 .dict
+    是新版 libime 格式(zstd、版本 2),与 jammy 的 1.0.11 运行库不兼容。
+  - 转换过滤:词全汉字、音节命中严格音节表
+    (`syllables_strict.txt`,由 syllables.txt 经垫片实测裁剪——
+    一行坏词会让 libime 整个词库加载失败,fail-closed)。
+  - 概率:沿用官方标度 log10(频次/100),yaml 无频次统一给 2.5;
+    0 等于最低优先级,词面进库也排不上。
+- 引擎侧:词库目录(默认 `~/.local/share/doubao-input/dicts/`)下多个
+  .txt 与单文件 `DOUBAO_IME_EXTRA_DICT` **合并为单槽加载**——多槽位同时
+  挂载在 libime 1.0.11 上有候选相互干扰,实测合并单槽无此问题。
+- 手工补词:`~/.local/share/doubao-input/extra.dict`(常用词给概率 3)。
+- 更新后重启引擎进程生效。
+
 ## 本机部署形态
 
 | 项 | 位置 |
