@@ -65,6 +65,24 @@ echo "安装组件 XML(需要 sudo)…"
 sudo cp packaging/ibus/pinyin-libime.xml /usr/share/ibus/component/pinyin-libime.xml
 sudo ibus write-cache --system
 
+echo "== 常驻服务(登录即启动,词库预热,零首次延迟) =="
+UNIT="$HOME/.config/systemd/user/pinyin-libime-ime.service"
+mkdir -p "$(dirname "$UNIT")"
+cat > "$UNIT" <<UNITF
+[Unit]
+Description=智能拼音 IBus 引擎 (pinyin-libime)
+[Service]
+Environment=DISPLAY=${DISPLAY:-:1}
+Environment=XAUTHORITY=${XAUTHORITY:-/run/user/$(id -u)/gdm/Xauthority}
+ExecStart=$BIN_DIR/pinyin-libime-ime
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=default.target
+UNITF
+systemctl --user daemon-reload
+systemctl --user enable --now pinyin-libime-ime.service
+
 echo "== 6/6 切换输入源 =="
 im-config -n ibus
 CUR=$(gsettings get org.gnome.desktop.input-sources sources 2>/dev/null || echo "[]")

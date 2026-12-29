@@ -88,7 +88,7 @@ Ubuntu 25.10+ 按 README 标准流程即可,本文只记 jammy 差异与已踩�
 | libime 1.0.11 头文件 | `~/src/libime` |
 | 引擎包装器 | `~/.local/bin/pinyin-libime-ime`(PYTHONPATH → 源码,系统 python3,零 pip 依赖) |
 | 组件 XML | `/usr/share/ibus/component/pinyin-libime.xml`(sudo) |
-| 引擎进程 | 由 ibus-daemon 按组件 XML `<exec>` 按需拉起(标准流程,单实例);systemd 用户服务 `pinyin-libime-ime.service` 已**停用**,仅在 daemon 扫描失效时应急 enable |
+| 引擎进程 | systemd 用户服务 `pinyin-libime-ime.service` **登录即常驻**(词库在会话开始时预热,打字零首次延迟);持有组件名后其他实例自动让位退出;daemon 亦可按 XML `<exec>` 按需拉起作为兜底 |
 | 用户扩展词库 | `~/.local/share/pinyin-libime/extra.dict`(包装器自动经 `PINYIN_LIBIME_EXTRA_DICT` 加载;格式见 `docs/examples/extra-dict.txt`) |
 | 登录激活 | `pinyin-libime-activate.service` → `~/.local/bin/pinyin-libime-activate`(等待引擎注册后 `ibus engine pinyin-libime`,兜 gnome-shell 激活竞态) |
 

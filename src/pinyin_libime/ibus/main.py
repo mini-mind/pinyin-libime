@@ -26,6 +26,7 @@ from pinyin_libime.ibus.engine import (  # noqa: E402
     COMPONENT_NAME,
     COMPONENT_VERSION,
     PinyinLibimeEngine,
+    _get_pinyin_engine,
     ENGINE_AUTHOR,
     ENGINE_DESCRIPTION,
     ENGINE_HOMEPAGE,
