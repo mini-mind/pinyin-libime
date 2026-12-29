@@ -77,6 +77,69 @@ def test_jianpin(engine):
     assert len(engine.convert("nh", 10)) > 0
 
 
+def test_stateful_full_sentence(engine):
+    """状态化上下文:选完首选后 selected(),累计句即整句。"""
+    if not engine.ctx_start():
+        pytest.skip("垫片无状态化接口")
+    try:
+        engine.ctx_type("nihao")
+        assert "你好" in engine.ctx_candidates()
+        engine.ctx_select(0)
+        assert engine.ctx_is_selected()
+        assert engine.ctx_selected_sentence() == "你好"
+        assert engine.ctx_rest_pinyin() == ""
+    finally:
+        engine.ctx_end()
+
+
+def test_stateful_char_by_char(engine):
+    """逐字选词(各司其职流程):选前缀候选后剩余拼音继续组串,
+    候选窗不断流,直到整段选完。系统词库缺该成语,选字必须可用。"""
+    if not engine.ctx_start():
+        pytest.skip("垫片无状态化接口")
+    try:
+        full = "gesiqizhi"
+        cuts = [2, 4, 6, 9]  # ge|si|qi|zhi 的字节边界
+        engine.ctx_type(full)
+        picked = ""
+        for i, ch in enumerate("各司其职"):
+            cands = engine.ctx_candidates()
+            assert ch in cands, f"候选缺 {ch!r} (已选 {picked!r}): {cands[:9]}"
+            engine.ctx_select(cands.index(ch))
+            picked += ch
+            assert engine.ctx_selected_sentence() == picked
+            if i < 3:
+                assert not engine.ctx_is_selected()
+                assert engine.ctx_rest_pinyin() == full[cuts[i]:]
+        assert engine.ctx_is_selected()
+    finally:
+        engine.ctx_end()
+
+
+def test_stateful_preedit_mixed(engine):
+    """混合预编辑:选「各」后 preedit = 已选汉字 + 剩余拼音(音节带空格)。"""
+    if not engine.ctx_start():
+        pytest.skip("垫片无状态化接口")
+    try:
+        engine.ctx_type("gesiqizhi")
+        cands = engine.ctx_candidates()
+        engine.ctx_select(cands.index("各"))
+        pre = engine.ctx_preedit()
+        assert pre.startswith("各")
+        assert "si qi zhi" in pre
+    finally:
+        engine.ctx_end()
+
+
+def test_extra_dict(engine, tmp_path):
+    """扩展词库:补进系统词库缺的成语后,整句候选应出现该词。"""
+    assert "各司其职" not in engine.convert("gesiqizhi", 50)
+    d = tmp_path / "extra.dict"
+    d.write_text("各司其职 ge'si'qi'zhi\n", encoding="utf-8")
+    engine.load_extra_dict(str(d))
+    assert "各司其职" in engine.convert("gesiqizhi", 50)
+
+
 def test_invalid_input_empty(engine):
     assert engine.convert("") == []
     assert engine.convert("12345") == []

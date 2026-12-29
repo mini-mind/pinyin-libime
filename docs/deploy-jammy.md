@@ -36,6 +36,12 @@ Ubuntu 25.10+ 按 README 标准流程即可,本文只记 jammy 差异与已踩�
   读到空文件会崩。切换前须停用 fcitx 自启动、清理地址文件。
 - ibus 1.5.26 的 GIR 无 `IBus.Capabilite.SYNC_PROCESS_KEY`,上游 P7 探针
   的 set_capabilities 会 AttributeError(引擎本体不受影响)。
+- **残留引擎进程会占用组件名**:runtime 注册过的组件被 daemon 记住;旧引擎
+  进程没死时,新实例 `request_name` 返回 2(排队)——表现为按键走了旧逻辑、
+  新代码"不生效"。换代码后重启引擎时,先 `pgrep -f "^python3 -m doubao_input$"`
+  清干净,必要时重启 ibus-daemon。
+- **真机 xdotool 验证务必用独立命名窗口**(`gedit --new-window 独占文件` +
+  `xdotool search --name 窗口名`),`--class` 搜索会抓到用户正在用的窗口。
 
 ## 本机部署形态
 
@@ -45,7 +51,8 @@ Ubuntu 25.10+ 按 README 标准流程即可,本文只记 jammy 差异与已踩�
 | libime 1.0.11 头文件 | `~/src/libime` |
 | 引擎包装器 | `~/.local/bin/doubao-input-ime`(PYTHONPATH → 源码,系统 python3,零 pip 依赖) |
 | 组件 XML | `/usr/share/ibus/component/doubao-input.xml`(sudo) |
-| 引擎常驻(systemd 用户服务)| `doubao-input-ime.service`(Restart=always,DISPLAY=:1);**默认停用**——标准流程由 daemon 按 XML exec 按需拉起,该服务留作应急运行时注册 |
+| 引擎进程 | 由 ibus-daemon 按组件 XML `<exec>` 按需拉起(标准流程,单实例);systemd 用户服务 `doubao-input-ime.service` 已**停用**,仅在 daemon 扫描失效时应急 enable |
+| 用户扩展词库 | `~/.local/share/doubao-input/extra.dict`(包装器自动经 `DOUBAO_IME_EXTRA_DICT` 加载;格式见 `docs/examples/extra-dict.txt`) |
 | 登录激活 | `doubao-input-activate.service` → `~/.local/bin/doubao-input-activate`(等待引擎注册后 `ibus engine doubao-pinyin`,兜 gnome-shell 激活竞态) |
 
 切换会话:`im-config -n ibus`;
@@ -54,9 +61,13 @@ Ubuntu 25.10+ 按 README 标准流程即可,本文只记 jammy 差异与已踩�
 ## 验证
 
 ```bash
-# 单测(37 过,1 跳过=纠正)
+# 单测(41 过,1 跳过=纠正;含逐字选词/混合预编辑/扩展词库用例)
 uv run --with pytest --no-project pytest tests/test_ime_engine.py tests/test_libime_engine.py
 
-# 端到端:独立总线跑 P7 探针;真机 xdotool 注入 nihao+space → 剪贴板「你好」、
-# jintiandetianqi+space → 「今天的天气」
+# 真机 xdotool(独立命名窗口):
+#   nihao+space        → 你好
+#   nihao+逗号         → 你好，
+#   gesiqizhi+space    → 各司其职(扩展词库)
+#   gesiqizhi 翻页选「各」+space → 各…(剩余拼音继续组串,候选窗不断流)
+#   3.14               → 3.14(数字后半角放行)
 ```

@@ -117,6 +117,7 @@ class LibimePinyinEngine:
         self._im = ctypes.c_void_p(im)
         self._dict_path = dict_path
         self._lm_path = lm_path
+        self._ctx = None
         self._loaded = True
         # 拼写纠正(内置 Qwerty 相邻键档案),DOUBAO_IME_NO_CORRECTION=1 关闭
         if not os.environ.get("DOUBAO_IME_NO_CORRECTION"):
@@ -124,9 +125,55 @@ class LibimePinyinEngine:
             lib.lbi_set_correction.restype = ctypes.c_int
             lib.lbi_set_correction(self._im, 1)
             logger.info("libime 拼写纠正已启用 (Qwerty)")
+        # 用户扩展词库(文本格式「汉字 拼音'拼音 [概率]」),DOUBAO_IME_EXTRA_DICT
+        extra = os.environ.get("DOUBAO_IME_EXTRA_DICT")
+        if extra and Path(extra).exists() and hasattr(lib, "lbi_load_extra_dict"):
+            lib.lbi_load_extra_dict.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+            lib.lbi_load_extra_dict.restype = ctypes.c_int
+            if lib.lbi_load_extra_dict(self._im, extra.encode("utf-8")) == 0:
+                logger.info("扩展词库已加载: %s", extra)
+            else:
+                logger.warning("扩展词库加载失败: %s", extra)
+        self._setup_ctx_bindings()
         logger.info(
             "libime 引擎就绪: dict=%s lm=%s", dict_path, lm_path
         )
+
+    def _setup_ctx_bindings(self) -> None:
+        """状态化上下文接口的 ctypes 绑定;垫片过旧(无符号)则保持不可用。"""
+        lib = self._lib
+        sig = {
+            "lbi_ctx_new": (ctypes.c_void_p, [ctypes.c_void_p]),
+            "lbi_ctx_free": (None, [ctypes.c_void_p]),
+            "lbi_ctx_type": (ctypes.c_int, [ctypes.c_void_p, ctypes.c_char_p]),
+            "lbi_ctx_backspace": (ctypes.c_int, [ctypes.c_void_p]),
+            "lbi_ctx_clear": (None, [ctypes.c_void_p]),
+            "lbi_ctx_candidates": (
+                ctypes.c_int,
+                [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int],
+            ),
+            "lbi_ctx_select": (ctypes.c_int, [ctypes.c_void_p, ctypes.c_int]),
+            "lbi_ctx_selected": (ctypes.c_int, [ctypes.c_void_p]),
+            "lbi_ctx_selected_sentence": (
+                ctypes.c_int,
+                [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int],
+            ),
+            "lbi_ctx_preedit": (
+                ctypes.c_int,
+                [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int],
+            ),
+            "lbi_ctx_rest_pinyin": (
+                ctypes.c_int,
+                [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int],
+            ),
+        }
+        for name, (restype, argtypes) in sig.items():
+            fn = getattr(lib, name, None)
+            if fn is None:
+                return
+            fn.restype = restype
+            fn.argtypes = argtypes
+        self._ctx = None
 
     def _ensure_loaded(self) -> None:
         if not self._loaded:
@@ -155,7 +202,95 @@ class LibimePinyinEngine:
     def handle_commit(self, pinyin: str, hanzi: str) -> None:
         """用户词频钩子;libime 用户词库持久化留待后续。"""
 
+    def load_extra_dict(self, path: str) -> None:
+        """加载用户扩展词库(文本格式「汉字 拼音'拼音 [概率]」)。"""
+        self._ensure_loaded()
+        fn = getattr(self._lib, "lbi_load_extra_dict", None)
+        if fn is None or self._im is None:
+            raise RuntimeError("垫片无扩展词库接口")
+        if fn(self._im, str(path).encode("utf-8")) != 0:
+            raise RuntimeError(f"扩展词库加载失败: {path}")
+
+    # ---- 状态化上下文(v2 逐字选词):垫片过旧时 ctx_start 返回 False ----
+
+    def ctx_start(self) -> bool:
+        """开一个新的状态化组串上下文;可用返回 True。"""
+        self._ensure_loaded()
+        self.ctx_end()
+        if not hasattr(self._lib, "lbi_ctx_new"):
+            return False
+        ctx = self._lib.lbi_ctx_new(self._im)
+        if not ctx:
+            return False
+        self._ctx = ctypes.c_void_p(ctx)
+        return True
+
+    def ctx_end(self) -> None:
+        if getattr(self, "_ctx", None) is not None:
+            try:
+                self._lib.lbi_ctx_free(self._ctx)
+            except Exception:
+                pass
+            self._ctx = None
+
+    def _ctx_call(self, name: str, *args) -> int:
+        fn = getattr(self._lib, name, None)
+        if fn is None or self._ctx is None:
+            raise RuntimeError("状态化上下文不可用")
+        rc = fn(self._ctx, *args)
+        if rc != 0:
+            raise RuntimeError(f"{name} 失败 rc={rc}")
+        return rc
+
+    def ctx_type(self, s: str) -> None:
+        self._ctx_call("lbi_ctx_type", s.encode("utf-8"))
+
+    def ctx_backspace(self) -> None:
+        self._ctx_call("lbi_ctx_backspace")
+
+    def ctx_reset(self) -> None:
+        if self._ctx is not None:
+            try:
+                self._lib.lbi_ctx_clear(self._ctx)
+            except Exception:
+                pass
+
+    def ctx_candidates(self, limit: int = 50) -> list[str]:
+        self._ensure_loaded()
+        if self._ctx is None or not hasattr(self._lib, "lbi_ctx_candidates"):
+            return []
+        buf = ctypes.create_string_buffer(_BUF_SIZE)
+        self._lib.lbi_ctx_candidates(self._ctx, buf, _BUF_SIZE)
+        joined = buf.value.decode("utf-8", "replace")
+        return [c for c in joined.split("\n") if c][:limit]
+
+    def ctx_select(self, idx: int) -> None:
+        self._ctx_call("lbi_ctx_select", int(idx))
+
+    def ctx_is_selected(self) -> bool:
+        fn = getattr(self._lib, "lbi_ctx_selected", None)
+        if fn is None or self._ctx is None:
+            return False
+        return fn(self._ctx) == 1
+
+    def ctx_selected_sentence(self) -> str:
+        buf = ctypes.create_string_buffer(_BUF_SIZE)
+        self._lib.lbi_ctx_selected_sentence(self._ctx, buf, _BUF_SIZE)
+        return buf.value.decode("utf-8", "replace")
+
+    def ctx_preedit(self) -> str:
+        """混合预编辑:已选汉字 + 剩余拼音(如「各司qizhi」)。"""
+        buf = ctypes.create_string_buffer(_BUF_SIZE)
+        self._lib.lbi_ctx_preedit(self._ctx, buf, _BUF_SIZE)
+        return buf.value.decode("utf-8", "replace")
+
+    def ctx_rest_pinyin(self) -> str:
+        buf = ctypes.create_string_buffer(_BUF_SIZE)
+        self._lib.lbi_ctx_rest_pinyin(self._ctx, buf, _BUF_SIZE)
+        return buf.value.decode("utf-8", "replace")
+
     def close(self) -> None:
+        self.ctx_end()
         if self._lib is not None and self._im is not None:
             self._lib.lbi_destroy(self._im)
             self._im = None

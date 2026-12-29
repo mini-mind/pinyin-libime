@@ -135,4 +135,183 @@ int lbi_capability_flags(void) {
 #endif
 }
 
+// ---------------------------------------------------------------------------
+// 状态化上下文(v2 逐字选词):PinyinContext 本身有状态——type/select 之后
+// 候选针对剩余拼音重新生成,selectedSentence 累计已选汉字。这是主流"选一个
+// 字继续选下一个"体验的 libime 原生支持;无状态 lbi_query 只够整句直出。
+// ---------------------------------------------------------------------------
+
+void* lbi_ctx_new(void* im) {
+    if (!im) {
+        return nullptr;
+    }
+    try {
+        return new PinyinContext(static_cast<PinyinIME*>(im));
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+void lbi_ctx_free(void* p) {
+    if (p) {
+        delete static_cast<PinyinContext*>(p);
+    }
+}
+
+int lbi_ctx_type(void* p, const char* s) {
+    if (!p || !s) {
+        return -1;
+    }
+    try {
+        static_cast<PinyinContext*>(p)->type(std::string_view(s));
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
+// 删除末字符。jammy 的 fcitx::InputBuffer 没有 backSpace(),用 erase 等价。
+int lbi_ctx_backspace(void* p) {
+    if (!p) {
+        return -1;
+    }
+    try {
+        auto* ctx = static_cast<PinyinContext*>(p);
+        const auto n = ctx->size();
+        if (n > 0) {
+            ctx->erase(n - 1, n);
+        }
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
+void lbi_ctx_clear(void* p) {
+    if (p) {
+        try {
+            static_cast<PinyinContext*>(p)->clear();
+        } catch (...) {
+        }
+    }
+}
+
+// 当前候选(全句 + 前缀词),'\n' 连接写入 out,返回候选数,-1 出错
+int lbi_ctx_candidates(void* p, char* out, int cap) {
+    if (!p || !out || cap <= 0) {
+        return -1;
+    }
+    try {
+        auto* ctx = static_cast<PinyinContext*>(p);
+        std::string joined;
+        int n = 0;
+        for (const auto& c : ctx->candidates()) {
+            std::string s = c.toString();
+            if (s.empty()) {
+                continue;
+            }
+            const auto need = joined.size() + s.size() + 2;
+            if (need > static_cast<size_t>(cap)) {
+                break;
+            }
+            if (!joined.empty()) {
+                joined.push_back('\n');
+            }
+            joined += s;
+            ++n;
+        }
+        std::snprintf(out, static_cast<size_t>(cap), "%s", joined.c_str());
+        return n;
+    } catch (...) {
+        return -1;
+    }
+}
+
+int lbi_ctx_select(void* p, int idx) {
+    if (!p || idx < 0) {
+        return -1;
+    }
+    try {
+        auto* ctx = static_cast<PinyinContext*>(p);
+        if (static_cast<size_t>(idx) >= ctx->candidates().size()) {
+            return -1;
+        }
+        ctx->select(static_cast<size_t>(idx));
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
+int lbi_ctx_selected(void* p) {
+    if (!p) {
+        return -1;
+    }
+    try {
+        return static_cast<PinyinContext*>(p)->selected() ? 1 : 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
+int lbi_ctx_selected_sentence(void* p, char* out, int cap) {
+    if (!p || !out || cap <= 0) {
+        return -1;
+    }
+    try {
+        std::snprintf(out, static_cast<size_t>(cap), "%s",
+                      static_cast<PinyinContext*>(p)->selectedSentence().c_str());
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
+// 混合预编辑:已选汉字 + 剩余拼音(如「各司qizhi」)
+int lbi_ctx_preedit(void* p, char* out, int cap) {
+    if (!p || !out || cap <= 0) {
+        return -1;
+    }
+    try {
+        std::snprintf(out, static_cast<size_t>(cap), "%s",
+                      static_cast<PinyinContext*>(p)
+                          ->preedit(PinyinPreeditMode::Pinyin)
+                          .c_str());
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
+// 未选择部分的剩余拼音(云整句查询用)
+int lbi_ctx_rest_pinyin(void* p, char* out, int cap) {
+    if (!p || !out || cap <= 0) {
+        return -1;
+    }
+    try {
+        auto* ctx = static_cast<PinyinContext*>(p);
+        const std::string input(ctx->userInput());
+        const auto sel = ctx->selectedLength();
+        const auto rest = input.substr(sel < input.size() ? sel : input.size());
+        std::snprintf(out, static_cast<size_t>(cap), "%s", rest.c_str());
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
+// 用户扩展词库(文本格式「汉字 拼音'拼音 [概率]」),载入 1 号槽位
+int lbi_load_extra_dict(void* im, const char* file) {
+    if (!im || !file) {
+        return -1;
+    }
+    try {
+        static_cast<PinyinIME*>(im)->dict()->load(
+            1, file, PinyinDictFormat::Text);
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
 }  // extern "C"

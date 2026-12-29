@@ -11,9 +11,11 @@
       (显示文本加「云」前缀,上屏必须是无前缀的纯汉字)
 
 行为规格:
-  - 字母 a-z 与 `'` 进组串(preedit 下划线);数字 1-9 选当前页候选;
-    Space 上屏首选 / Enter 上屏原始拼音;Backspace 删末字符;Esc 清空;
-    `,` `.` 与 Page_Up/Page_Down 翻页(仅候选表可见时,否则放行标点);
+  - 字母 a-z 与 `'` 进组串;状态化垫片可用时 preedit 显示「已选汉字+剩余拼音」,
+    数字选前缀词后剩余拼音继续组串(逐字选词),否则整句直出(无状态退化);
+    数字 1-9 选当前页候选;Space 上屏首选 / Enter 上屏原始拼音;
+    Backspace 删末字符;Esc 清空;Page_Up/Page_Down 翻页(仅候选表可见时);
+    中文标点(,。;:?!()<>)自动上屏当前候选并追加全角标点,数字后放行半角;
     Ctrl/Alt/Super 一律放行;开头不能是 `'`。
   - 组串 ≥6 字符且 ≥2 音节时,600ms GLib 防抖后调云 provider(存在才调)。
   - commit 后调 engine.handle_commit(pinyin, hanzi)(契约接口,stub 是 no-op)。
@@ -54,6 +56,21 @@ PAGE_SIZE = 9            # 候选窗每页数量,labels 1..9
 CLOUD_MIN_LEN = 6        # 组串至少这么长才触发云转换
 CLOUD_MIN_SYLLABLES = 2  # 且至少这么多个音节
 CLOUD_DEBOUNCE_MS = 600  # 云转换防抖
+
+# 中文标点映射(IBus keyval → 全角)。组串中先上屏当前候选再追加;
+# 数字后半角放行(如 3.14);英文模式不经过这里。
+_PUNCT_MAP = {
+    IBus.KEY_comma: "，",
+    IBus.KEY_period: "。",
+    IBus.KEY_semicolon: "；",
+    IBus.KEY_colon: "：",
+    IBus.KEY_question: "？",
+    IBus.KEY_exclam: "！",
+    IBus.KEY_parenleft: "（",
+    IBus.KEY_parenright: "）",
+    IBus.KEY_less: "《",
+    IBus.KEY_greater: "》",
+}
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -160,6 +177,10 @@ class DoubaoPinyinEngine(IBus.Engine):
         self._chinese = True   # 中英模式(True=中文,Shift 单击切换)
         self._shift_down = False
         self._shift_solo = True
+        self._ctx_mode = False      # 状态化组串(逐字选词)是否可用
+        self._after_digit = False   # 数字后半角标点放行(如 3.14)
+        self._punct_consumed = False
+        self._rest = ""             # 当前未选拼音(云转换查询键)
         self._pinyin_engine = _get_pinyin_engine()
         self._prop = IBus.Property.new(
             key="mode",
@@ -284,6 +305,8 @@ class DoubaoPinyinEngine(IBus.Engine):
             return "letter", "'"
         if IBus.KEY_1 <= keyval <= IBus.KEY_9:
             return "digit", chr(keyval)
+        if keyval == IBus.KEY_0:
+            return "digit", "0"
         if keyval in (IBus.KEY_space, getattr(IBus, "KEY_KP_Space", 0xff80)):
             return "space", ""
         if keyval in (IBus.KEY_Return, getattr(IBus, "KEY_KP_Enter", 0xff0a)):
@@ -292,12 +315,13 @@ class DoubaoPinyinEngine(IBus.Engine):
             return "backspace", ""
         if keyval == IBus.KEY_Escape:
             return "escape", ""
-        if keyval in (IBus.KEY_comma, IBus.KEY_Page_Up,
-                      getattr(IBus, "KEY_KP_Page_Up", 0xff9a)):
+        if keyval in (IBus.KEY_Page_Up, getattr(IBus, "KEY_KP_Page_Up", 0xff9a)):
             return "page_up", ""
-        if keyval in (IBus.KEY_period, IBus.KEY_Page_Down,
-                      getattr(IBus, "KEY_KP_Page_Down", 0xff9b)):
+        if keyval in (IBus.KEY_Page_Down, getattr(IBus, "KEY_KP_Page_Down", 0xff9b)):
             return "page_down", ""
+        punct = _PUNCT_MAP.get(keyval)
+        if punct:
+            return "punct", punct
         return "PASS", ""
 
     def _consumed_on_press(self, action, ch) -> bool:
@@ -310,19 +334,55 @@ class DoubaoPinyinEngine(IBus.Engine):
             return bool(self._pinyin)
         if action in ("page_up", "page_down"):
             return self._table_shown
+        if action == "punct":
+            consumed = self._punct_consumed
+            self._punct_consumed = False
+            return consumed
         return False
+
+    def _ctx_start_if_needed(self) -> bool:
+        """进入/延续状态化组串;引擎不支持或失败返回 False(无状态退化)。"""
+        if self._ctx_mode:
+            return True
+        try:
+            self._ctx_mode = bool(self._pinyin_engine.ctx_start())
+        except Exception:
+            logger.exception("ctx_start 异常,退化为无状态组串")
+            self._ctx_mode = False
+        return self._ctx_mode
+
+    def _ctx_stop(self) -> None:
+        self._ctx_mode = False
+        try:
+            self._pinyin_engine.ctx_end()
+        except Exception:
+            pass
 
     def _handle_press(self, action, ch) -> bool:
         if action == "letter":
             if ch == "'" and not self._pinyin:
                 return False  # 开头不能是 '
+            self._after_digit = False
+            if self._ctx_start_if_needed():
+                try:
+                    self._pinyin_engine.ctx_type(ch)
+                except Exception:
+                    logger.exception("ctx_type 异常,退化为无状态组串")
+                    self._ctx_stop()
             self._pinyin += ch
             logger.info("组串: %r", self._pinyin)
             self._refresh()
             return True
 
         if action == "digit":
+            if ch == "0":
+                # 页大小 9 无第 10 候:组串中吞掉,否则放行并记数字态
+                if self._table_shown:
+                    return True
+                self._after_digit = True
+                return False
             if not self._table_shown:
+                self._after_digit = True
                 return False  # 候选表不可见:数字放行
             self._pick_digit(int(ch))
             return True
@@ -330,6 +390,9 @@ class DoubaoPinyinEngine(IBus.Engine):
         if action == "space":
             if not self._pinyin:
                 return False
+            if self._ctx_mode:
+                self._commit_stateful_best()
+                return True
             if self._candidates:
                 self._commit(self._candidates[0][1], self._pinyin)  # 首选
             else:
@@ -345,6 +408,13 @@ class DoubaoPinyinEngine(IBus.Engine):
         if action == "backspace":
             if not self._pinyin:
                 return False
+            self._after_digit = False
+            if self._ctx_mode:
+                try:
+                    self._pinyin_engine.ctx_backspace()
+                except Exception:
+                    logger.exception("ctx_backspace 异常,退化为无状态组串")
+                    self._ctx_stop()
             self._pinyin = self._pinyin[:-1]
             logger.info("组串: %r (backspace)", self._pinyin)
             self._refresh()
@@ -357,9 +427,31 @@ class DoubaoPinyinEngine(IBus.Engine):
             self._reset()
             return True
 
+        if action == "punct":
+            if self._pinyin:
+                # 组串中:先上屏当前最佳(已选+剩余首选),再追加全角标点
+                if self._ctx_mode:
+                    self._commit_stateful_best()
+                elif self._candidates:
+                    self._commit(self._candidates[0][1], self._pinyin)
+                else:
+                    self._commit(self._pinyin, self._pinyin)
+                self.commit_text(IBus.Text.new_from_string(ch))
+                self._after_digit = False
+                self._punct_consumed = True
+                logger.info("标点跟随上屏: %r", ch)
+                return True
+            if self._after_digit:
+                return False  # 数字后半角场景(如 3.14)放行
+            self.commit_text(IBus.Text.new_from_string(ch))
+            self._after_digit = False
+            self._punct_consumed = True
+            logger.info("中文标点: %r", ch)
+            return True
+
         if action in ("page_up", "page_down"):
             if not self._table_shown or self._table is None:
-                return False  # 候选表不可见:标点放行
+                return False  # 候选表不可见:翻页键放行
             if action == "page_up":
                 self._table.page_up()
             else:
@@ -370,14 +462,42 @@ class DoubaoPinyinEngine(IBus.Engine):
 
         return False
 
+    def _commit_stateful_best(self) -> None:
+        """状态化路径:反复取剩余首选直到整段选完,一次性上屏累计汉字。"""
+        eng = self._pinyin_engine
+        try:
+            for _ in range(16):
+                if not eng.ctx_candidates(limit=1):
+                    break
+                eng.ctx_select(0)
+                if eng.ctx_is_selected():
+                    self._commit(eng.ctx_selected_sentence(), self._pinyin)
+                    return
+        except Exception:
+            logger.exception("状态化整句上屏异常")
+        self._commit(self._pinyin, self._pinyin)  # 兜底:原始拼音
+
     def _pick_digit(self, n: int) -> None:
-        """选当前页第 n 个候选并上屏(候选表可见时才进来)。"""
+        """选当前页第 n 个候选(候选表可见时才进来)。前缀词选中后剩余拼音
+        继续组串(候选框保持),整段选完才上屏。"""
         page = self._table.get_cursor_pos() // PAGE_SIZE if self._table else 0
         index = page * PAGE_SIZE + (n - 1)
         if index >= len(self._candidates):
             logger.info("数字 %d: 当前页无此候选(index=%d 共%d个),忽略",
                         n, index, len(self._candidates))
             return
+        if self._ctx_mode:
+            eng = self._pinyin_engine
+            try:
+                eng.ctx_select(index)
+                if eng.ctx_is_selected():
+                    self._commit(eng.ctx_selected_sentence(), self._pinyin)
+                else:
+                    self._refresh()  # 选中前缀词:候选窗继续给剩余拼音
+                return
+            except Exception:
+                logger.exception("状态化选词异常,退化为无状态")
+                self._ctx_stop()
         _display, text = self._candidates[index]
         logger.info("数字选词 %d → %r", n, text)
         self._commit(text, self._pinyin)
@@ -389,28 +509,43 @@ class DoubaoPinyinEngine(IBus.Engine):
         if not self._pinyin:
             self._reset()
             return
-        self._update_preedit()
+        rest = self._pinyin
+        if self._ctx_mode:
+            try:
+                rest = self._pinyin_engine.ctx_rest_pinyin() or self._pinyin
+            except Exception:
+                self._ctx_stop()
+        self._rest = rest
+        preedit = self._pinyin
+        if self._ctx_mode:
+            try:
+                preedit = self._pinyin_engine.ctx_preedit() or self._pinyin
+            except Exception:
+                pass
+        self._update_preedit(preedit)
         self._rebuild_candidates()
         self._arm_cloud()
 
-    def _update_preedit(self) -> None:
-        py = self._pinyin
-        text = IBus.Text.new_from_string(py)
+    def _update_preedit(self, text: str) -> None:
+        text_obj = IBus.Text.new_from_string(text)
         # 1.5.34 的 append_attribute 签名是 (type, value, start, end),
         # 不再是旧式的 IBus.Attribute 对象(实测)
-        text.append_attribute(IBus.AttrType.UNDERLINE,
-                              IBus.AttrUnderline.SINGLE, 0, len(py))
-        self.update_preedit_text(text, len(py), True)
+        text_obj.append_attribute(IBus.AttrType.UNDERLINE,
+                                  IBus.AttrUnderline.SINGLE, 0, len(text))
+        self.update_preedit_text(text_obj, len(text), True)
 
     def _rebuild_candidates(self) -> None:
         py = self._pinyin
         cands: list[tuple[str, str]] = []
         try:
-            local = self._pinyin_engine.convert(py, limit=50) or []
+            if self._ctx_mode:
+                local = self._pinyin_engine.ctx_candidates(limit=50) or []
+            else:
+                local = self._pinyin_engine.convert(py, limit=50) or []
         except Exception:
             logger.exception("本地 convert 异常(忽略,继续空候选)")
             local = []
-        logger.info("rebuild: py=%r local=%d", py, len(local))
+        logger.info("rebuild: py=%r rest=%r local=%d", py, self._rest, len(local))
         seen: set[str] = set()
         for item in local:
             text = str(item)
@@ -418,8 +553,8 @@ class DoubaoPinyinEngine(IBus.Engine):
                 continue
             seen.add(text)
             cands.append((text, text))
-        # 云整句(且仍对应当前组串)插在首位,显示加「云」前缀,上屏用纯汉字
-        if self._cloud_text and self._cloud_pinyin == py:
+        # 云整句(且仍对应当前剩余拼音)插在首位,显示加「云」前缀,上屏用纯汉字
+        if self._cloud_text and self._cloud_pinyin == self._rest:
             cands.insert(0, ("云 " + self._cloud_text, self._cloud_text))
         self._candidates = cands  # ← 状态里必须存,数字选词/Space首选都读它
 
@@ -454,6 +589,9 @@ class DoubaoPinyinEngine(IBus.Engine):
         self._candidates = []
         self._table = None
         self._table_shown = False
+        self._after_digit = False
+        self._rest = ""
+        self._ctx_stop()
         self._cloud_text = ""
         self._cloud_pinyin = ""
         self._cloud_request_pinyin = ""
@@ -485,7 +623,7 @@ class DoubaoPinyinEngine(IBus.Engine):
             self._cloud_timeout_id = None
         if self._cloud_provider is None:
             return
-        py = self._pinyin
+        py = self._rest
         if not py or self._cloud_done_pinyin == py:
             return  # 本组串已请求过(含空结果),不重复请求
         if len(py) < CLOUD_MIN_LEN or len(_VOWEL_RUN.findall(py)) < CLOUD_MIN_SYLLABLES:
@@ -494,7 +632,7 @@ class DoubaoPinyinEngine(IBus.Engine):
 
     def _fire_cloud(self) -> bool:
         self._cloud_timeout_id = None
-        py = self._pinyin
+        py = self._rest
         if self._cloud_provider is None or not py:
             return False
         logger.info("云转换: 请求 pinyin=%r", py)
@@ -509,13 +647,13 @@ class DoubaoPinyinEngine(IBus.Engine):
         """provider 约定:结果已由 GLib.idle_add 派回 GTK 主线程。"""
         try:
             py = self._cloud_request_pinyin
-            if py and py == self._pinyin:
+            if py and py == self._rest:
                 self._cloud_done_pinyin = py  # 本组串不再重复请求
             if not hanzi:
                 logger.info("云转换: 无结果 pinyin=%r", py)
                 return
-            if py != self._pinyin:
-                logger.info("云转换: 组串已变化,丢弃 pinyin=%r(当前 %r)", py, self._pinyin)
+            if py != self._rest:
+                logger.info("云转换: 组串已变化,丢弃 pinyin=%r(当前 %r)", py, self._rest)
                 return
             self._cloud_text = str(hanzi)
             self._cloud_pinyin = py
