@@ -130,6 +130,56 @@ Ubuntu 25.10+ 按 README 标准流程即可,本文只记 jammy 差异与已踩�
   实测:合并+加载 ~2s;引擎稳态 RSS ~205MB;加载瞬时峰值 ~1GB。
   维基百科词条加入后,常规技术词(如 tuisong→推送)首选即正确。
 
+## 选词语义(空格/数字)
+
+- **空格 = 选中当前高亮候选**(默认首选;翻页后 = 当前页首项),与 rime/fcitx5
+  原生行为一致(实测 librime luna_pinyin_simp 第 3 页空格同样只选页首「尽」并
+  继续组串):整句候选直接上屏;前缀词/单字选中后**剩余拼音继续组串,等待后续
+  选取**(候选窗刷新,preedit 显示「已选字+剩余拼音」),绝不自动拼接第一页
+  首选补完整句。数字 1-9 与空格共用 `_select_index`。
+- **标点键**(`_commit_stateful_best`)是唯一"自动补全整句再上屏"的入口:
+  组串中按逗号/句号等,先上屏当前最佳整句再追加全角标点。
+- 回归:`tests/test_ibus_engine.py`(无 bus 构造真实引擎实例;3 例覆盖首屏整句/
+  非首屏前缀继续组串/非首屏整句直出;系统 python3-gi 可跑,uv 隔离无 gi 时 skip)。
+
+## 与 Ubuntu 自带输入法对比(词库/排序)
+
+环境:Ubuntu 22.04 自带 rime 1.7.3(luna_pinyin_simp,luna 表 33 万词)/
+fcitx5-pinyin(libime 1.0.11,同本引擎内核)。用 librime C API 直接驱动
+luna_pinyin_simp 做同用例对比(24 条):
+
+| 用例 | rime 原生(luna) | 本引擎(zhwiki+extra) |
+|---|---|---|
+| 大模型 | 打模型 / 打磨 / 大漠 | 大漠行 / **大模型** (第2) |
+| 智能体 | 只能提 / 只能 / 智能 | 只能提 / 只能体 / 只能题 |
+| 向量数据库 | 响亮数据库 / 响亮 / 向量 | 响亮数据库 / **向量数据库** (第2) |
+| 微调 | 微雕 / 萎雕 / 鲔钓 | **微调** / 微雕 / 萎雕 |
+| 各司其职 | 各司其职 / 个 / 各 | 各司其职 / 葛斯气质 / 格斯气质 |
+| 提示词 | 提示次 / 提示 / 题诗 | 提示此 / 提示次 / **提示词** (第3) |
+| 触发词 | 出发次 / 出发 / 处罚 | 触发此 / 出发此 / 出发次 |
+| 你好/北京/时间/中国/推送/开箱即用 | 均正确 | 均正确 |
+
+结论:**基础高频词两者一致**(rime 略优,如 nihao→你好/妳好 vs 本引擎 你好/你号);
+**本引擎优势在扩展词覆盖**(维基百科/维基词典/新词:大模型/微调/各司其职/开箱即用
+等 rime 原生没有),且叠加了打字学习(选一次即升首选,rime 的用户词典同样有)。
+
+**把优势移植给 fcitx5-rime**:`tools/export_rime_dict.py` 把本机扩展词库导出为
+Rime `.dict.yaml`(经 `import_tables` 合并进 luna_pinyin 方案,`--install` 写入
+`~/.local/share/fcitx5/rime/` 并自动打方案补丁,幂等、备份已有 patch):
+
+```bash
+uv run --no-project python tools/export_rime_dict.py --install
+# 或:rime_deployer --build ~/.local/share/fcitx5/rime /usr/share/rime-data ~/.local/share/fcitx5/rime/build
+```
+
+关键标定(否则会打乱 rime 原排序,均 librime 实测):
+- **只导出 rime 原表没有的 (词,拼音)**(自动读 `luna_pinyin.table.txt` 跳过 35.7 万对;
+  `--all` 才全量)——同名条目会覆盖原权重,实测全量导入后 `tuisong` 变「推颂」第一。
+- **分档权重**:prob≥3(extra.dict)→50000;≥2.5(维基)→500;其余→100。
+  实测:500 档下 大模型/智能体/向量数据库/上下文/微调 进首选或前二,而 推送 仍第一
+  (推颂排第二);1000 档会让推颂抢第一,不可取。
+- 验证:导出 164.8 万条增量词,rime_deployer 构建 ~8s(60MB table.bin)。
+
 ## 本机部署形态
 
 | 项 | 位置 |
@@ -149,13 +199,15 @@ Ubuntu 25.10+ 按 README 标准流程即可,本文只记 jammy 差异与已踩�
 ## 验证
 
 ```bash
-# 单测(52 过,1 跳过=纠正;含逐字选词/扩展词库/模糊音/首选项/学习闭环用例)
+# 单测:uv 隔离环境(无 gi)53 过 2 跳过(纠正 + IBus 按键行为测试 skip);
+# 系统 python3 -m pytest tests/ 60 过 1 跳过(含 IBus 按键行为/导出工具用例)
 uv run --with pytest --no-project pytest tests/
 
 # 真机 xdotool(独立命名窗口;重启引擎后先 ibus engine pinyin-libime 重新激活):
 #   nihao+space        → 你好
 #   nihao+逗号         → 你好，
 #   gesiqizhi+space    → 各司其职(扩展词库)
+#   jintiandetianqi + = + = + space → 只选第3页页首「仅」,剩余拼音继续组串等选
 #   shi + = 或 ] 下翻 +1 → 史(第2页首项);再 - 或 [ 上翻 +1 → 是
 #   空闲 \ ^ _ ~ `     → 、…… —— ～ ·(fcitx5 官方表)
 #   空闲 " " 与 ' '    → “” ‘’(开/闭交替)

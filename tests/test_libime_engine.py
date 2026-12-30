@@ -25,6 +25,8 @@ pytestmark = pytest.mark.skipif(
 
 # 测试基线只看系统词库:屏蔽机器本地的扩展词库目录(确定性)
 os.environ["PINYIN_LIBIME_EXTRA_DICT_DIR"] = "/nonexistent-dicts"
+# 学习历史(user.bigram)按机器本地状态隔离,否则真实打字学习会污染基线排序
+os.environ["PINYIN_LIBIME_USER_MODEL"] = "/nonexistent-user.bigram"
 
 from pinyin_libime.ime.libime_engine import LibimePinyinEngine  # noqa: E402
 

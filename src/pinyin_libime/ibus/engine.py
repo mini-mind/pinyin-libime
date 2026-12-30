@@ -523,14 +523,13 @@ class PinyinLibimeEngine(IBus.Engine):
         if action == "space":
             if not self._pinyin:
                 return False
-            if self._ctx_mode:
-                self._commit_stateful_best(self._current_index())
+            if not self._candidates:
+                self._commit(self._pinyin, self._pinyin)  # 无候选:原始拼音
                 return True
-            if self._candidates:
-                idx = self._current_index()
-                self._commit(self._candidates[idx][1], self._pinyin)
-            else:
-                self._commit(self._pinyin, self._pinyin)            # 原始拼音
+            # 空格 = 选中当前高亮候选(默认首选;翻页后为当前页首项)。
+            # 整句候选直接上屏;前缀词/单字选中后剩余拼音继续组串等待
+            # 后续选取,不再自动拼接第一页首选补完整句。
+            self._select_index(self._current_index())
             return True
 
         if action == "enter":
@@ -629,8 +628,8 @@ class PinyinLibimeEngine(IBus.Engine):
         return False
 
     def _commit_stateful_best(self, idx: int = 0) -> None:
-        """状态化路径:先选 idx 处候选,再反复取剩余首选直到整段选完,
-        一次性上屏累计汉字。"""
+        """标点跟随上屏专用:选 idx 处候选后,把剩余拼音按首选自动补完整句
+        一次性上屏。空格/数字选词走 _select_index,绝不自动拼接剩余首选。"""
         eng = self._pinyin_engine
         try:
             first = True
@@ -667,13 +666,23 @@ class PinyinLibimeEngine(IBus.Engine):
         return pos if pos < len(self._candidates) else 0
 
     def _pick_digit(self, n: int) -> None:
-        """选当前页第 n 个候选(候选表可见时才进来)。前缀词选中后剩余拼音
-        继续组串(候选框保持),整段选完才上屏。"""
+        """选当前页第 n 个候选(候选表可见时才进来)。"""
         page = self._table.get_cursor_pos() // self._page_size if self._table else 0
         index = page * self._page_size + (n - 1)
         if index >= len(self._candidates):
             logger.info("数字 %d: 当前页无此候选(index=%d 共%d个),忽略",
                         n, index, len(self._candidates))
+            return
+        self._select_index(index)
+
+    def _select_index(self, index: int) -> None:
+        """选中候选表全局下标 index(空格/数字共用)。
+
+        整句候选选中后学习并上屏;前缀词/单字选中后剩余拼音继续组串
+        (候选窗刷新,等待后续选取),不自动拼接剩余首选。
+        无状态降级路径选完后直接上屏该候选文本。
+        """
+        if index < 0 or index >= len(self._candidates):
             return
         if self._ctx_mode:
             eng = self._pinyin_engine
@@ -689,7 +698,7 @@ class PinyinLibimeEngine(IBus.Engine):
                 logger.exception("状态化选词异常,退化为无状态")
                 self._ctx_stop()
         _display, text = self._candidates[index]
-        logger.info("数字选词 %d → %r", n, text)
+        logger.info("选中候选 %d → %r", index, text)
         self._commit(text, self._pinyin)
 
     # ---- composition refresh ----
